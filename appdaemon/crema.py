@@ -1,13 +1,16 @@
 """크레마 사운드업 대시보드용 흑백 PNG를 만든다 (AppDaemon 앱).
 
-시계/날짜는 크레마 앱이 직접 그리므로 여기서는 그리지 않는다.
-그림 네 장: crema.png(날씨 + 유치원 한 줄), crema_kidsnote.png(유치원 알림), crema_menu.png(오늘·내일 식단),
+그림은 모두 화면 전체(758×1024)다. 앱이 그림을 화면에 꽉 채우고 그 위에 글자를 얹는다:
+메인 왼쪽 위의 시계·날짜(x < CLOCK_W, y < 200은 비워 둔다)와, 모든 페이지 맨 아래 FOOT 줄 아래의 페이지 점·배터리·
+이전/다음 페이지 이름. 그래서 여기서는 그 자리에 아무것도 그리지 않는다(메인 왼쪽 아래 일출·일몰만 서버가 쓴다).
+그림 네 장: crema.png(시계 옆 날씨 + 학교·유치원 한 줄씩), crema_kidsnote.png(알림장), crema_menu.png(오늘·내일 식단),
 crema_school.png(학교 급식·학사일정은 나이스, 알림장은 하이클래스. school 설정이 있을 때만).
 알림장은 집 PC가 하이클래스에서 읽어 이름을 가린 뒤 data_dir/hiclass.json에 넣어 준다(로그인은 PC 크롬에만 있다).
 render*()는 HA와 무관한 순수 함수라 로컬에서 바로 시험할 수 있다 (맨 아래 __main__).
 """
 import glob
 import json
+import math
 import os
 import re
 import threading
@@ -28,8 +31,11 @@ except ImportError:  # 로컬 시험용
     Base = object
 
 TZ = ZoneInfo("Asia/Seoul")
-W, H = 758, 740  # 메인: 크레마 앱의 시계 아래 남는 영역. 앱이 FIT_CENTER로 맞추므로 대략이면 된다.
-HF = 980  # 메인 밖 페이지: 앱이 시계를 숨겨 그림이 화면(758×1024)을 맨 아래 상태줄만 빼고 다 쓴다.
+W, H = 758, 1024  # 크레마 화면 전체. 모든 페이지가 같은 크기다.
+HF = H
+FOOT = H - 62  # 바닥 줄. 이 아래는 앱이 페이지 점·배터리·이전/다음 이름을 얹는 자리다.
+CLOCK_W = 372  # 메인 왼쪽 위 시계 자리 너비(앱이 그린다). 여기에 세로줄을 긋고 오른쪽에 날씨를 그린다.
+PAGE_NAMES = ["홈", "알림장", "식단", "학교"]  # 앱의 페이지 순서와 같다
 BLACK, DARK, GRAY, WHITE = 0, 80, 150, 255
 ARCHIVE = "/homeassistant/.storage/kr_kidsnote_kit/archive"
 # 학교 알림장: 최근 며칠 안에 올라온 글을, 상세 페이지에 적어도 몇 줄(유치원 알림이 남긴 자리만큼 더).
@@ -132,195 +138,345 @@ def next_school_day(today):
     return d
 
 
-def render(d, font_path, now=None, teaser="", chip=None):
-    """d: 상태값 dict (collect() 참고). 맨 아래: chip(main_items()의 첫 항목에 'i', 'n'을 붙인 것)이 있으면
-    '준비물' 줄과 '1/N 상세 ▶', 없으면 teaser 한 줄(다음 일정). 흑백 Image를 돌려준다."""
+ICON = {"sunny": "sun", "clear-night": "moon", "partlycloudy": "partly", "cloudy": "cloud",
+        "rainy": "rain", "pouring": "rain", "snowy": "snow", "snowy-rainy": "snow", "hail": "snow",
+        "fog": "fog", "lightning": "bolt", "lightning-rainy": "bolt", "windy": "wind", "windy-variant": "wind"}
+
+
+def _cloud(g, cx, cy, s, grow, fill):
+    """구름 모양(동그라미 셋 + 둥근 바닥). grow만큼 키워 검게 칠한 뒤 원래 크기로 희게 칠하면 테두리가 된다."""
+    for x, y, r in ((cx - 0.20 * s, cy + 0.04 * s, 0.20 * s), (cx + 0.06 * s, cy - 0.08 * s, 0.27 * s),
+                    (cx + 0.30 * s, cy + 0.08 * s, 0.16 * s)):
+        r += grow
+        g.ellipse([round(x - r), round(y - r), round(x + r), round(y + r)], fill=fill)
+    g.rounded_rectangle([round(cx - 0.42 * s - grow), round(cy + 0.02 * s - grow),
+                         round(cx + 0.46 * s + grow), round(cy + 0.24 * s + grow)],
+                        radius=round(0.11 * s + grow), fill=fill)
+
+
+def draw_icon(g, cond, cx, cy, s, bg=WHITE):
+    """날씨 아이콘을 선으로 그린다(Noto Sans KR에 날씨 기호가 없다). (cx, cy) 가운데, s 대략 한 변 크기."""
+    kind = ICON.get(cond, "cloud")
+    w = max(2, round(s / 15))
+
+    def sun(x, y, r, rays=True):
+        g.ellipse([round(x - r), round(y - r), round(x + r), round(y + r)], outline=BLACK, width=w)
+        if rays:
+            for k in range(8):
+                a = math.pi * k / 4
+                g.line([round(x + math.cos(a) * r * 1.45), round(y + math.sin(a) * r * 1.45),
+                        round(x + math.cos(a) * r * 1.95), round(y + math.sin(a) * r * 1.95)], fill=BLACK, width=w)
+
+    def cloud(x, y, sc):
+        _cloud(g, x, y + 0.05 * sc, sc, w, BLACK)
+        _cloud(g, x, y + 0.05 * sc, sc, 0, bg)
+
+    if kind == "sun":
+        sun(cx, cy, s * 0.22)
+    elif kind == "moon":
+        r = s * 0.30
+        g.ellipse([round(cx - r), round(cy - r), round(cx + r), round(cy + r)], fill=BLACK)
+        r2 = r * 0.85
+        ox, oy = cx + r * 0.45, cy - r * 0.30
+        g.ellipse([round(ox - r2), round(oy - r2), round(ox + r2), round(oy + r2)], fill=bg)
+    elif kind == "partly":
+        sun(cx - s * 0.20, cy - s * 0.16, s * 0.15)
+        cloud(cx + s * 0.06, cy + s * 0.08, s * 0.80)
+    elif kind in ("rain", "snow", "bolt"):
+        cloud(cx, cy - s * 0.14, s * 0.90)
+        top, bot = cy + s * 0.22, cy + s * 0.40
+        if kind == "rain":
+            for dx in (-0.20, 0.0, 0.20):
+                x = cx + dx * s
+                g.line([round(x), round(top), round(x - s * 0.06), round(bot)], fill=BLACK, width=w)
+        elif kind == "snow":
+            r = max(2, w)
+            for dx in (-0.20, 0.0, 0.20):
+                x, y = cx + dx * s, (top + bot) / 2
+                g.ellipse([round(x - r), round(y - r), round(x + r), round(y + r)], fill=BLACK)
+        else:
+            pts = [(cx + 0.04 * s, top - 0.04 * s), (cx - 0.08 * s, cy + 0.32 * s), (cx + 0.02 * s, cy + 0.32 * s),
+                   (cx - 0.06 * s, cy + 0.48 * s), (cx + 0.12 * s, cy + 0.27 * s), (cx + 0.02 * s, cy + 0.27 * s)]
+            g.polygon([(round(x), round(y)) for x, y in pts], fill=BLACK)
+    elif kind == "fog":
+        for k, (a, b) in enumerate(((-0.36, 0.30), (-0.28, 0.38), (-0.36, 0.22))):
+            y = cy + (k - 1) * s * 0.22
+            g.line([round(cx + a * s), round(y), round(cx + b * s), round(y)], fill=BLACK, width=w)
+    elif kind == "wind":
+        for k, (a, b) in enumerate(((-0.38, 0.20), (-0.38, 0.34), (-0.38, 0.10))):
+            y = cy + (k - 1) * s * 0.22
+            g.line([round(cx + a * s), round(y), round(cx + b * s), round(y)], fill=BLACK, width=w)
+            g.arc([round(cx + b * s - 0.10 * s), round(y - 0.20 * s), round(cx + b * s + 0.10 * s), round(y)],
+                  start=270, end=90, fill=BLACK, width=w)
+    else:
+        cloud(cx, cy, s)
+
+
+def pill(g, F, text, x, cy, filled, size=26):
+    """둥근 꼬리표. filled면 검은 바탕에 흰 글씨, 아니면 테두리만. 오른쪽 끝 x를 돌려준다."""
+    f = F(size, True)
+    tw = g.textlength(text, font=f)
+    h = size + 16
+    box = [x, round(cy - h / 2), round(x + tw + 32), round(cy + h / 2)]
+    if filled:
+        g.rounded_rectangle(box, radius=h // 2, fill=BLACK)
+    else:
+        g.rounded_rectangle(box, radius=h // 2, outline=BLACK, width=3)
+    g.text((x + 16 + tw / 2, cy), text, font=f, fill=WHITE if filled else BLACK, anchor="mm")
+    return box[2]
+
+
+def footer(g, F, left=""):
+    """바닥 줄 + 왼쪽 작은 글씨. 줄 아래 가운데·오른쪽은 앱이 페이지 점과 배터리를 얹는다."""
+    g.rectangle([24, FOOT, W - 24, FOOT + 2], fill=BLACK)
+    if left:
+        g.text((24, FOOT + 31), left, font=F(22), fill=DARK, anchor="lm")
+
+
+def page_head(g, F, title, page=0, pages=0):
+    """메인 밖 페이지 맨 위: 큰 제목 + 오른쪽 'N / M' + 굵은 줄. 그 아래 첫 y를 돌려준다."""
+    g.text((24, 68), title, font=F(44, True), fill=BLACK, anchor="ls")
+    if page and pages:
+        g.text((W - 24, 68), f"{page} / {pages}", font=F(34, True), fill=BLACK, anchor="rs")
+    g.rectangle([24, 86, W - 24, 90], fill=BLACK)
+    return 108
+
+
+def render(d, font_path, now=None, rows=(), teaser=""):
+    """메인(W×H). d: 상태값 dict (collect() 참고). 왼쪽 위(시계 자리)와 바닥 줄 아래 오른쪽은 비운다(앱이 얹는다).
+    rows: 아래 상자에 한 줄씩 쓸 [(꼬리표, 글)] (box_rows() 결과: 학교·유치원). 없으면 teaser 한 줄.
+    흑백 Image를 돌려준다."""
     now = now or datetime.now(TZ)
     img = Image.new("L", (W, H), WHITE)
     g = ImageDraw.Draw(img)
     F = lambda s, b=False: font(font_path, s, b)
 
-    def line(y):
-        g.rectangle([24, y, W - 24, y + 2], fill=BLACK)
-
-    # 1) 현재 날씨
-    y = 10
-    g.text((24, y), f"{num(d.get('temp'), 1)}°", font=F(110, True), fill=BLACK)
+    # 1) 시계 오른쪽: 현재 기온 + 아이콘, 날씨·체감, 습도·바람
+    g.rectangle([CLOCK_W, 34, CLOCK_W + 2, 186], fill=BLACK)
+    x0, icon = CLOCK_W + 24, 76
+    temp = f"{num(d.get('temp'), 1)}°"
+    for size in (88, 80, 72, 64):
+        if g.textlength(temp, font=F(size, True)) <= W - 24 - icon - 14 - x0:
+            break
+    g.text((x0, 106), temp, font=F(size, True), fill=BLACK, anchor="ls")
+    draw_icon(g, d.get("condition"), W - 24 - icon / 2, 72, icon)
     cond = COND.get(d.get("condition"), d.get("condition") or "-")
+    g.text((x0, 148), fit(g, f"{cond} · 체감 {num(d.get('feels'), 1)}°", F(22), W - 24 - x0),
+           font=F(22), fill=BLACK, anchor="ls")
+    sub = f"습도 {num(d.get('humidity'))}% · 바람 {num(d.get('wind'))}km/h"
     rain = d.get("rain_1h")
-    g.text((420, y + 20), cond, font=F(48, True), fill=BLACK)
-    g.text((420, y + 85), f"체감 {num(d.get('feels'), 1)}°", font=F(30), fill=DARK)
-    sub = f"습도 {num(d.get('humidity'))}%  바람 {num(d.get('wind'))}km/h"
     if rain not in (None, "", "0", "0.0", "unknown", "unavailable"):
-        sub += f"  강수 {rain}mm"
-    g.text((24, y + 150), sub, font=F(28), fill=DARK)
-    y += 200
-    line(y)
+        sub += f" · 강수 {rain}mm"
+    g.text((x0, 182), fit(g, sub, F(22), W - 24 - x0), font=F(22), fill=BLACK, anchor="ls")
+    g.rectangle([24, 210, W - 24, 214], fill=BLACK)
 
-    # 2) 미세먼지 + 실내
-    y += 14
-    g.text((24, y), f"미세먼지 {AIR.get(d.get('air'), '-')}", font=F(36, True), fill=BLACK)
-    g.text((24, y + 48), f"PM10 {num(d.get('pm10'))} · PM2.5 {num(d.get('pm25'))}", font=F(26), fill=DARK)
-    g.text((420, y), "실내", font=F(36, True), fill=BLACK)
-    g.text((420, y + 48), f"{num(d.get('in_temp'), 1)}° · {num(d.get('in_hum'))}%", font=F(26), fill=DARK)
-    y += 100
-    line(y)
+    # 2) 미세먼지 / 실내
+    y = 230
+    g.text((24, y), f"미세먼지 {AIR.get(d.get('air'), '-')}", font=F(32, True), fill=BLACK)
+    g.text((24, y + 46), f"PM10 {num(d.get('pm10'))} · PM2.5 {num(d.get('pm25'))}", font=F(26), fill=BLACK)
+    g.text((x0, y), "실내", font=F(32, True), fill=BLACK)
+    g.text((x0, y + 46), f"{num(d.get('in_temp'), 1)}° · {num(d.get('in_hum'))}%", font=F(26), fill=BLACK)
+    g.rectangle([24, 322, W - 24, 323], fill=BLACK)
 
     # 3) 시간별 예보: 앞으로 3시간 간격 6칸
-    y += 12
+    y = 338
     hourly = [h for h in (d.get("hourly") or []) if (local(h.get("datetime")) or now) >= now.replace(minute=0, second=0, microsecond=0)]
-    cols = hourly[0:18:3][:6]
     cw = (W - 48) / 6
-    for i, h in enumerate(cols):
+    for i, h in enumerate(hourly[0:18:3][:6]):
         x = 24 + i * cw + cw / 2
         t = local(h.get("datetime"))
-        for text, size, bold, dy, fill in (
-            (f"{t.hour}시" if t else "-", 24, False, 0, DARK),
-            (COND.get(h.get("condition"), "-"), 24, True, 34, BLACK),
-            (f"{num(h.get('temperature'))}°", 34, True, 68, BLACK),
-            (f"{num(h.get('precipitation_probability'))}%", 22, False, 112, GRAY),
-        ):
-            g.text((x, y + dy), text, font=F(size, bold), fill=fill, anchor="mt")
-    y += 150
-    line(y)
+        g.text((x, y), f"{t.hour:02d}시" if t else "-", font=F(24), fill=BLACK, anchor="mt")
+        draw_icon(g, h.get("condition"), x, y + 60, 44)
+        g.text((x, y + 92), f"{num(h.get('temperature'))}°", font=F(32, True), fill=BLACK, anchor="mt")
+        g.text((x, y + 136), f"{num(h.get('precipitation_probability'))}%", font=F(24), fill=BLACK, anchor="mt")
+    g.rectangle([24, 518, W - 24, 519], fill=BLACK)
 
-    # 4) 일별 예보: 오늘 포함 4일 (아래 한 줄이 있으면 줄 간격을 줄이고, 준비물 줄(두 줄)이 있으면 3일)
-    y += 12
-    row, size = (36, 27) if chip else ((38, 28) if teaser else (48, 30))
-    for day in (d.get("daily") or [])[:3 if chip else 4]:
+    # 4) 일별 예보: 내일부터 (아래 상자가 없으면 4일, 있으면 3일)
+    y = 534
+    today = now.date()
+    days = [x for x in (d.get("daily") or []) if (local(x.get("datetime")) or now).date() > today] or (d.get("daily") or [])
+    for day in days[:3 if (rows or teaser) else 4]:
         t = local(day.get("datetime"))
-        name = "오늘" if t and t.date() == now.date() else (DAYS[t.weekday()] if t else "-")
-        g.text((40, y), name, font=F(size, True), fill=BLACK)
-        g.text((150, y), COND.get(day.get("condition"), "-"), font=F(size), fill=BLACK)
-        g.text((430, y), f"{num(day.get('templow'))}° / {num(day.get('temperature'))}°", font=F(size, True), fill=BLACK)
-        g.text((W - 40, y), f"{num(day.get('precipitation_probability'))}%", font=F(size - 4), fill=GRAY, anchor="ra")
-        y += row
+        cy = y + 26
+        g.text((30, cy), DAYS[t.weekday()] if t else "-", font=F(32, True), fill=BLACK, anchor="lm")
+        draw_icon(g, day.get("condition"), 120, cy, 36)
+        g.text((152, cy), COND.get(day.get("condition"), "-"), font=F(30), fill=BLACK, anchor="lm")
+        g.text((x0 + 20, cy), f"{num(day.get('templow'))}° / {num(day.get('temperature'))}°", font=F(32, True),
+               fill=BLACK, anchor="lm")
+        g.text((W - 30, cy), f"{num(day.get('precipitation_probability'))}%", font=F(28), fill=BLACK, anchor="rm")
+        y += 58
 
-    # 5) 준비물 줄 (자세한 건 다음 페이지) 또는 다음 일정 한 줄
-    if chip:
-        y += 4
-        g.rectangle([24, y, W - 24, y + 1], fill=GRAY)
-        draw_chip(g, F, chip, y + 10)
-    elif teaser:
-        y += 4
-        g.rectangle([24, y, W - 24, y + 1], fill=GRAY)
-        g.text((24, y + 10), fit(g, teaser, F(28, True), W - 48), font=F(28, True), fill=BLACK)
+    # 5) 학교·유치원 한 줄씩(자세한 건 다음 페이지), 없으면 다음 일정 한 줄. 상자는 바닥 줄 쪽에 붙인다.
+    lines = list(rows) or ([("다음", teaser)] if teaser else [])
+    if lines:
+        h = 16 + 64 * len(lines) + 12
+        top = max(y + 22, FOOT - 30 - h)
+        g.rounded_rectangle([24, top, W - 24, top + h], radius=20, outline=BLACK, width=3)
+        for k, (tag, text) in enumerate(lines):
+            cy = top + 16 + 64 * k + 32
+            x = pill(g, F, tag, 44, cy, filled=k == 0 and tag != "다음", size=24) + 16
+            for size in (30, 27, 25):  # 길면 글씨를 조금 줄이고, 그래도 넘치면 끝을 …로
+                if g.textlength(text, font=F(size, True)) <= W - 44 - x:
+                    break
+            g.text((x, cy), fit(g, text, F(size, True), W - 44 - x), font=F(size, True), fill=BLACK, anchor="lm")
 
-    # 6) 바닥: 해 + 갱신 시각
+    # 6) 바닥: 일출·일몰 (가운데 페이지 점, 오른쪽 배터리·갱신 시각은 앱이 얹는다)
     rise, sset = local(d.get("sunrise")), local(d.get("sunset"))
-    foot = f"일출 {rise:%H:%M}  일몰 {sset:%H:%M}" if rise and sset else ""
-    g.text((24, H - 36), foot, font=F(22), fill=GRAY)
-    g.text((W - 24, H - 36), f"{now:%H:%M} 갱신", font=F(22), fill=GRAY, anchor="ra")
+    footer(g, F, f"일출 {rise:%H:%M} · 일몰 {sset:%H:%M}" if rise and sset else "")
     return img
 
 
-def draw_chip(g, F, c, y):
-    """메인 화면 '준비물' 줄: 검은 칸 [준비물] + 글 + (출처), 그 아래 '1/3 상세 ▶'(다음 페이지에 전부)."""
-    tag_f, f, src_f = F(22, True), F(28, True), F(26)
-    tw = g.textlength(c["tag"], font=tag_f)
-    g.rounded_rectangle([24, y, 24 + tw + 24, y + 36], radius=6, fill=BLACK)
-    g.text((36, y + 18), c["tag"], font=tag_f, fill=WHITE, anchor="lm")
-    x = 24 + tw + 24 + 12
-    src = f" ({c['src']})"
-    text = fit(g, c["text"], f, W - 24 - x - g.textlength(src, font=src_f))
-    g.text((x, y + 18), text, font=f, fill=BLACK, anchor="lm")
-    g.text((x + g.textlength(text, font=f), y + 18), src, font=src_f, fill=DARK, anchor="lm")
-    g.text((24, y + 46), f"{c['i']}/{c['n']} 상세 ▶", font=F(24), fill=DARK)
-
-
-def section(g, F, title, y, label="", fill=GRAY):
-    """메인 밖 페이지의 큰 제목 + 오른쪽 작은 출처 + 굵은 줄. 그 아래 첫 줄의 y를 돌려준다."""
-    g.text((24, y), title, font=F(40, True), fill=BLACK)
-    if label:
-        g.text((W - 24, y + 16), label, font=F(22), fill=fill, anchor="ra")
-    g.rectangle([24, y + 60, W - 24, y + 63], fill=BLACK)
-    return y + 78
-
-
-def draw_kids(g, F, items, today, y, bottom):
-    """유치원 알림 줄들. items: [{'day': date|None, 'end': date|None, 'text', 'bring': [...], 'note'}] (날짜순).
-    날짜 칸 + 일정(괄호 안에 note), 그 아래 '□ 준비물'. 날짜 없는 것은 '요즘 챙길 것'에 모은다."""
-    X = 190  # 날짜 칸 너비
-    for it in [i for i in items if i.get("day")]:
-        if y > bottom - 130:
+def draw_school(g, F, notes, today, y, budget):
+    """학교 알림장: 가장 새 글의 첫 두 줄은 상자에(첫 줄 굵게 '[어제] …'), 나머지 줄은 날짜 칸 + • 목록.
+    모두 합쳐 budget줄까지(한 줄 36px). 다 그린 뒤의 y를 돌려준다."""
+    X = 150  # 날짜 칸 너비
+    first = note_items(notes[0]["text"]) or [""]
+    top = y
+    h = 20 + 40 + (36 if len(first) > 1 else 0) + 12
+    g.rounded_rectangle([24, top, W - 24, top + h], radius=14, outline=BLACK, width=3)
+    head = f"[{note_label(notes[0]['day'], today)}] {first[0]}"
+    g.text((42, top + 18), fit(g, head, F(30, True), W - 84), font=F(30, True), fill=BLACK)
+    if len(first) > 1:
+        g.text((42, top + 60), fit(g, first[1], F(26), W - 84), font=F(26), fill=BLACK)
+    y = top + h + 14
+    left = budget - (2 if len(first) > 1 else 1)
+    groups = [(notes[0], first[2:])] + [(n, note_items(n["text"])) for n in notes[1:]]
+    f, bf = F(26), F(26, True)
+    for k, (n, its) in enumerate(groups):
+        if left <= 0:
             break
-        label, lf = span_label(it["day"], it.get("end"), today), F(28, True)
-        for size in (24, 20):  # 날짜 칸을 넘으면 글씨를 줄여 일정과 겹치지 않게
-            if g.textlength(label, font=lf) <= X - 34:
+        if not its:
+            continue
+        gtop = y
+        g.text((24, y + 2), note_label(n["day"], today), font=bf, fill=BLACK if k == 0 else DARK)
+        if n.get("files"):
+            g.text((24, y + 36), f"첨부 {n['files']}", font=F(20), fill=GRAY)
+        for it in its:
+            parts = pack(g, it.split(), f, W - X - 46, sep=" ")
+            if not parts:
+                continue
+            if len(parts) > left:
+                parts = parts[:max(1, left)]
+                parts[-1] = fit(g, parts[-1] + "…", f, W - X - 46)
+            for j, part in enumerate(parts):
+                if j == 0:
+                    g.text((X + 4, y), "•", font=f, fill=BLACK)
+                g.text((X + 26, y), part, font=f, fill=BLACK if k == 0 else DARK)
+                y += 36
+            left -= len(parts)
+            if left <= 0:
                 break
-            lf = F(size, True)
-        g.text((24, y + 2), label, font=lf, fill=BLACK)
-        head = it["text"] + (f" ({it['note']})" if it.get("note") else "")
-        for part in wrap(g, head, F(32, True), W - X - 24)[:2]:
-            g.text((X, y), part, font=F(32, True), fill=BLACK)
-            y += 42
-        if it.get("bring"):
-            for part in pack(g, it["bring"], F(28), W - X - 60)[:2]:
-                g.text((X, y), "□ " + part, font=F(28), fill=DARK)
-                y += 38
-        y += 12
-    undated = [i for i in items if not i.get("day")]
-    if undated and y <= bottom - 130:
-        g.text((24, y), "요즘 챙길 것", font=F(28, True), fill=DARK)
-        y += 42
-        for it in undated:
-            text = it["text"] + (" · " + " · ".join(it["bring"]) if it.get("bring") else "")
-            for k, part in enumerate(wrap(g, text, F(30, True), W - 90)[:2]):
-                if y > bottom - 70:
-                    break
-                g.text((24, y), "□" if k == 0 else " ", font=F(30), fill=BLACK)
-                g.text((66, y), part, font=F(30, True), fill=BLACK)
-                y += 40
-            y += 6
-    if not items:
-        g.text((24, y), "다가오는 일정·준비물 없음", font=F(32), fill=GRAY)
+        if n.get("files"):
+            y = max(y, gtop + 62)
+        g.rectangle([X - 12, gtop + 4, X - 11, y - 6], fill=GRAY)
+        y += 10
     return y
 
 
-def render_detail(notes, items, font_path, now=None, label="하이클래스"):
-    """메인 다음 페이지(앱이 시계를 숨긴다, W×HF). 메인 '준비물' 줄의 '상세 ▶'가 가리키는 곳.
+def draw_kids(g, F, items, today, y, bottom):
+    """유치원 알림. items: [{'day': date|None, 'end': date|None, 'text', 'bring': [...], 'note'}] (날짜순).
+    가장 가까운 일정은 상자에('[내일]' + 일정(note), 그 아래 '□ 준비물'), 나머지는 날짜 칸 + 일정.
+    날짜 없는 것은 '요즘 챙길 것'에 모은다. 다 그린 뒤의 y를 돌려준다."""
+    X = 176  # 날짜 칸 너비
+    dated = [i for i in items if i.get("day")]
+
+    def head(it):
+        return it["text"] + (f" ({it['note']})" if it.get("note") else "")
+
+    if dated:
+        it = dated[0]
+        h = 20 + 40 + (38 if it.get("bring") else 0) + 12
+        g.rounded_rectangle([24, y, W - 24, y + h], radius=14, outline=BLACK, width=3)
+        label, lf = f"[{span_label(it['day'], it.get('end'), today)}]", F(28, True)
+        for size in (24, 20):
+            if g.textlength(label, font=lf) <= X - 52:
+                break
+            lf = F(size, True)
+        g.text((42, y + 20), label, font=lf, fill=BLACK)
+        g.text((X, y + 18), fit(g, head(it), F(30, True), W - X - 42), font=F(30, True), fill=BLACK)
+        if it.get("bring"):
+            g.text((X, y + 62), fit(g, "   ".join("□ " + b for b in it["bring"]), F(26), W - X - 42), font=F(26), fill=BLACK)
+        y += h + 16
+    for it in dated[1:]:
+        if y > bottom - 50:
+            break
+        label, lf = span_label(it["day"], it.get("end"), today), F(28, True)
+        for size in (24, 20):
+            if g.textlength(label, font=lf) <= X - 30:
+                break
+            lf = F(size, True)
+        g.text((24, y + 2), label, font=lf, fill=BLACK)
+        g.text((X, y), fit(g, head(it), F(30, True), W - X - 24), font=F(30, True), fill=BLACK)
+        y += 44
+        if it.get("bring") and y <= bottom - 40:
+            g.text((X, y), fit(g, "   ".join("□ " + b for b in it["bring"]), F(26), W - X - 24), font=F(26), fill=DARK)
+            y += 38
+        y += 6
+    undated = [i for i in items if not i.get("day")]
+    if undated and y <= bottom - 90:
+        g.text((24, y), "요즘 챙길 것", font=F(26, True), fill=DARK)
+        y += 40
+        for it in undated:
+            if y > bottom - 44:
+                break
+            text = it["text"] + (" · " + " · ".join(it["bring"]) if it.get("bring") else "")
+            g.text((24, y), "□", font=F(28), fill=BLACK)
+            g.text((60, y), fit(g, text, F(28, True), W - 84), font=F(28, True), fill=BLACK)
+            y += 40
+    if not items:
+        g.text((24, y), "다가오는 일정·준비물 없음", font=F(30), fill=GRAY)
+        y += 44
+    return y
+
+
+def render_detail(notes, items, font_path, now=None, label="하이클래스", pages=3):
+    """알림장 페이지(메인 다음, 시계 없음, W×H). 메인 상자의 학교·유치원 줄을 자세히 보여 준다.
     위: 학교 알림장 notes(recent_notes() 결과, 있을 때만), 아래: 유치원 알림 items. label: 알림장 출처·상태."""
     now = now or datetime.now(TZ)
     today = now.date()
-    img = Image.new("L", (W, HF), WHITE)
+    img = Image.new("L", (W, H), WHITE)
     g = ImageDraw.Draw(img)
     F = lambda s, b=False: font(font_path, s, b)
-    y = 12
+    y = page_head(g, F, "알림장", 2, pages)
     if notes:
-        y = section(g, F, "학교 알림장", y, label, BLACK if "로그인" in label else GRAY)
-        # 유치원 알림 높이를 빈 그림에 그려 재고, 남는 높이를 알림장에 준다(적어도 NOTE_LINES줄, 한 줄 37px).
-        kids = max(50, draw_kids(ImageDraw.Draw(Image.new("L", (W, HF))), F, items, today, 0, 10 ** 6))
-        room = HF - 50 - 16 - 78 - kids - y
-        budget = max(NOTE_LINES, min(3 * NOTE_LINES, (room - 6 * len(notes)) // 37))
-        y = draw_notes(g, F, notes, today, y, budget) + 16
-    y = section(g, F, "유치원 알림", y, "키즈노트" if notes else "")
-    draw_kids(g, F, items, today, y, HF)
-    g.text((W - 24, HF - 36), f"{now:%H:%M} 갱신", font=F(22), fill=GRAY, anchor="ra")
+        pill(g, F, "학교 알림장", 24, y + 24, True, 28)
+        g.text((W - 24, y + 24), label, font=F(22), fill=BLACK if "로그인" in label else GRAY, anchor="rm")
+        y += 62
+        # 유치원 알림 높이를 빈 그림에 그려 재고, 남는 높이를 알림장에 준다(적어도 NOTE_LINES줄, 한 줄 36px).
+        kids = draw_kids(ImageDraw.Draw(Image.new("L", (W, H))), F, items, today, 0, 10 ** 6)
+        room = FOOT - 20 - (kids + 62 + 30) - y - 90
+        budget = max(4, min(3 * NOTE_LINES, room // 36))
+        y = draw_school(g, F, notes, today, y, budget) + 6
+        g.rectangle([24, y, W - 24, y + 4], fill=BLACK)
+        y += 22
+    pill(g, F, "유치원 알림", 24, y + 24, False, 28)
+    g.text((W - 24, y + 24), "키즈노트", font=F(22), fill=GRAY, anchor="rm")
+    y += 62
+    draw_kids(g, F, items, today, y, FOOT - 10)
+    footer(g, F)
     return img
 
 
-def render_menu(days, font_path, now=None):
+def render_menu(days, font_path, now=None, pages=3):
     """days: [{'title': '오늘 12/3 (목)', 'label', 'src', 'note', 'morning': [...], 'lunch': [...], 'afternoon': [...]}] 최대 2개.
-    메인 밖 페이지라 W×HF."""
+    메인 밖 페이지(시계 없음)라 W×H. 맨 위 '식단 3 / N', 날짜마다 꼬리표(오늘은 검게)."""
     now = now or datetime.now(TZ)
-    img = Image.new("L", (W, HF), WHITE)
+    img = Image.new("L", (W, H), WHITE)
     g = ImageDraw.Draw(img)
     F = lambda s, b=False: font(font_path, s, b)
-    half = (HF - 40) // 2
+    y0 = page_head(g, F, "식단", 3, pages)
+    half = (FOOT - 10 - y0) // 2
     for k, d in enumerate(days[:2]):
-        top = 6 + k * half
+        top = y0 + k * half
         y = top
         if k:
-            g.rectangle([24, y - 10, W - 24, y - 7], fill=BLACK)
-        g.text((24, y), d["title"], font=F(40, True), fill=BLACK)
+            g.rectangle([24, y - 14, W - 24, y - 11], fill=BLACK)
+        x = pill(g, F, d["title"], 24, y + 24, k == 0, 28) + 16
         if d.get("label"):
-            x = 24 + g.textlength(d["title"], font=F(40, True)) + 18
-            g.text((x, y + 9), fit(g, d["label"], F(30, True), W - x - 130), font=F(30, True), fill=DARK)
+            g.text((x, y + 24), fit(g, d["label"], F(28, True), W - x - 130), font=F(28, True), fill=DARK, anchor="lm")
         if d.get("src"):
-            g.text((W - 24, y + 16), d["src"], font=F(22), fill=GRAY, anchor="ra")
-        y += 58
-        g.rectangle([24, y, W - 24, y + 1], fill=GRAY)
-        y += 12
+            g.text((W - 24, y + 24), d["src"], font=F(22), fill=GRAY, anchor="rm")
+        y += 66
         rows = [("오전", d.get("morning")), ("점심", d.get("lunch")), ("오후", d.get("afternoon"))]
         if not any(v for _, v in rows):
             g.text((24, y + 24), d.get("note") or "식단 정보 없음", font=F(40, True), fill=BLACK if d.get("note") else GRAY)
@@ -335,7 +491,7 @@ def render_menu(days, font_path, now=None):
                 g.text((110, y), part, font=F(34, True), fill=BLACK)
                 y += 44
             y += 8
-    g.text((W - 24, HF - 36), f"{now:%H:%M} 갱신", font=F(22), fill=GRAY, anchor="ra")
+    footer(g, F)
     return img
 
 
@@ -406,23 +562,23 @@ def draw_notes(g, F, notes, today, y, budget=NOTE_LINES):
     return y
 
 
-def render_school(meals, items, font_path, now=None, foot=""):
-    """학교 페이지(메인 밖이라 W×HF). 위: 급식 두 날 meals [{'title', 'dishes': [...], 'kcal', 'note'}],
+def render_school(meals, items, font_path, now=None, foot="", pages=4):
+    """학교 페이지(메인 밖, 시계 없음, W×H. 맨 위 '학교 4 / N'). 위: 급식 두 날 meals [{'title', 'dishes': [...], 'kcal', 'note'}],
     아래: 학사일정 items (neis.upcoming() 결과). foot: 왼쪽 아래 작은 글씨(출처, 받은 날, 빠진 줄).
     학교 알림장은 메인 다음 페이지(render_detail)에 있다."""
     now = now or datetime.now(TZ)
     today = now.date()
-    img = Image.new("L", (W, HF), WHITE)
+    img = Image.new("L", (W, H), WHITE)
     g = ImageDraw.Draw(img)
     F = lambda s, b=False: font(font_path, s, b)
-    y = 6
+    y = page_head(g, F, "학교", 4, pages)
     for k, m in enumerate(meals[:2]):
         if k:
             g.rectangle([24, y, W - 24, y + 1], fill=GRAY)
-            y += 12
-        g.text((24, y), m["title"], font=F(36, True), fill=BLACK)
-        g.text((W - 24, y + 12), "학교 급식" + (f" · {m['kcal']}" if m.get("kcal") else ""), font=F(22), fill=GRAY, anchor="ra")
-        y += 54
+            y += 14
+        pill(g, F, m["title"], 24, y + 24, k == 0, 28)
+        g.text((W - 24, y + 24), "학교 급식" + (f" · {m['kcal']}" if m.get("kcal") else ""), font=F(22), fill=GRAY, anchor="rm")
+        y += 62
         if m.get("dishes"):
             for part in pack(g, m["dishes"], F(30, True), W - 48)[:3]:
                 g.text((24, y), part, font=F(30, True), fill=BLACK)
@@ -433,12 +589,12 @@ def render_school(meals, items, font_path, now=None, foot=""):
         y += 8
     g.rectangle([24, y, W - 24, y + 3], fill=BLACK)
     y += 14
-    g.text((24, y), "학사일정", font=F(28, True), fill=DARK)
-    y += 44
+    pill(g, F, "학사일정", 24, y + 24, False, 28)
+    y += 62
     row = 46
     X = 190  # 날짜 칸 너비
     for it in items:
-        if y > HF - 84:
+        if y > FOOT - 90:
             break
         start, end = it["day"], it.get("end")
         if it.get("open"):  # 받은 범위 끝까지 이어져 끝나는 날을 모른다
@@ -456,8 +612,8 @@ def render_school(meals, items, font_path, now=None, foot=""):
     if not items:
         g.text((24, y), "다가오는 학사일정 없음", font=F(30), fill=GRAY)
     if foot:
-        g.text((24, HF - 36), foot, font=F(22), fill=GRAY)
-    g.text((W - 24, HF - 36), f"{now:%H:%M} 갱신", font=F(22), fill=GRAY, anchor="ra")
+        g.text((24, FOOT - 36), foot, font=F(22), fill=GRAY)
+    footer(g, F)
     return img
 
 
@@ -513,6 +669,17 @@ def main_items(notes, kid, today):
     for i in out:
         i["tag"] = "준비물" if i["bring"] else "알림"
     return out
+
+
+def box_rows(notes, kid, today):
+    """메인 아래 상자: [('학교', 첫 항목), ('유치원', 첫 항목)] 중 있는 것. 항목은 main_items() 순서(준비물 먼저)."""
+    chips = main_items(notes, kid, today)
+    rows = []
+    for src, tag in (("하이클래스", "학교"), ("키즈노트", "유치원")):
+        c = next((c for c in chips if c["src"] == src), None)
+        if c:
+            rows.append((tag, c["text"]))
+    return rows
 
 
 def notes_label(hc, today):
@@ -702,9 +869,11 @@ class Crema(Base):
         hc = newsletter.load_json(self.notes_path()) or {}
         notes = recent_notes(hc, today)
 
-        def bottom():  # 메인 맨 아래: 준비물 줄(학교 알림장 + 유치원) 또는 다음 일정 한 줄
-            chips = main_items(notes, day_items(self._items, now), today)
-            return teaser_text(self._items, now), (dict(chips[0], i=1, n=len(chips)) if chips else None)
+        pages = 4 if self.school_cfg() else 3  # 페이지 머리의 'N / M' (앱은 그림이 없는 페이지를 건너뛴다)
+
+        def bottom():  # 메인 아래 상자: 학교·유치원 한 줄씩, 없으면 다음 일정 한 줄
+            rows = box_rows(notes, day_items(self._items, now), today)
+            return rows, ("" if rows else teaser_text(self._items, now))
 
         first = bottom()
         weather = self.collect()
@@ -712,13 +881,14 @@ class Crema(Base):
         issues = self.issues(today)  # 정리 규칙이 바뀌었으면 여기서 다시 정리해 저장한다 (아래 스레드보다 먼저)
         self.newsletter_job(today)
         self._items = self.merged_items(today, issues)
-        save(render_detail(notes, self._items, font_path, now, notes_label(hc, today)), out.replace(".png", "_kidsnote.png"))
-        save(render_menu(self.menus(today, issues), font_path, now), out.replace(".png", "_menu.png"))
+        save(render_detail(notes, self._items, font_path, now, notes_label(hc, today), pages),
+             out.replace(".png", "_kidsnote.png"))
+        save(render_menu(self.menus(today, issues), font_path, now, pages), out.replace(".png", "_menu.png"))
         if self.school_cfg():
             try:
                 self.school_job(today)
                 meals, items, foot = self.school_view(today)
-                save(render_school(meals, items, font_path, now, foot), out.replace(".png", "_school.png"))
+                save(render_school(meals, items, font_path, now, foot, pages), out.replace(".png", "_school.png"))
             except Exception as e:  # 학교 페이지 문제로 다른 페이지가 멈추지 않게
                 self.log(f"학교 페이지 그리기 실패: {e}", level="WARNING")
         again = bottom()
@@ -998,7 +1168,7 @@ if __name__ == "__main__":
     items = [{"day": date(2026, 12, 4), "end": None, "text": "깍두기 담그기", "bring": ["앞치마", "머릿수건"], "note": "편한 복장"},
              {"day": date(2026, 12, 28), "end": date(2027, 1, 8), "text": "겨울방학", "bring": [], "note": ""},
              {"day": None, "end": None, "text": "겉옷은 날씨에 알맞게", "bring": [], "note": ""}]
-    im = render(fake, sys.argv[1], now, teaser_text(items, now))
+    im = render(fake, sys.argv[1], now, teaser=teaser_text(items, now))
     assert im.size == (W, H) and im.mode == "L"
     assert render({}, sys.argv[1], now).size == (W, H)  # 센서가 전부 없어도 죽지 않아야 함
     im.save(sys.argv[2])
@@ -1033,6 +1203,8 @@ if __name__ == "__main__":
     assert note_items("<우체통>\n학교 안내문\n<안내> 1. 미술 준비물: 색종이\n2) 받아쓰기") == ["우체통 · 학교 안내문", "미술 준비물: 색종이", "받아쓰기"]
     chips = main_items(notes, day_items(items, now), now.date())
     assert [(c["tag"], c["src"]) for c in chips] == [("준비물", "하이클래스"), ("준비물", "키즈노트"), ("알림", "하이클래스")]
-    render(fake, sys.argv[1], now, "", dict(chips[0], i=1, n=len(chips))).save(sys.argv[2].replace(".png", "_chip.png"))
+    rows = box_rows(notes, day_items(items, now), now.date())
+    assert [t for t, _ in rows] == ["학교", "유치원"]
+    render(fake, sys.argv[1], now, rows).save(sys.argv[2].replace(".png", "_chip.png"))
     render_detail(notes, items, sys.argv[1], now).save(sys.argv[2].replace(".png", "_kidsnote.png"))
     print("ok", sys.argv[2])

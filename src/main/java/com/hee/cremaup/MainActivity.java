@@ -14,14 +14,19 @@ import android.os.Environment;
 import android.widget.Toast;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileWriter;
 import java.io.OutputStream;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Typeface;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
+import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -29,8 +34,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.io.IOException;
@@ -41,36 +46,48 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
-/** 위: 크레마 자체 시계(1분마다 글자만 갱신). 아래: 홈서버가 만든 PNG(30분마다). */
+/**
+ * 홈서버가 만든 PNG(758×1024, 30분마다)를 화면에 꽉 채우고, 그 위에 글자를 얹는다:
+ * 메인 왼쪽 위 시계·날짜(1분마다 글자만 갱신), 모든 페이지 맨 아래 바닥 줄 아래의 페이지 점·배터리·이전/다음 페이지 이름.
+ * 서버(appdaemon/crema.py)는 그 자리를 비워 둔다. 위치는 그림 좌표(IMG_*)로 정하고 화면 크기에 맞춰 늘린다.
+ */
 public class MainActivity extends Activity {
     static final String DEFAULT_URL = "http://192.168.50.243/local/crema.png";
     static final long OK_INTERVAL_MS = 30 * 60 * 1000L;
     static final long RETRY_MS = 60 * 1000L; // 부팅 직후 Wi-Fi가 아직 안 붙었을 때 대비
 
+    // 그림 좌표 (crema.py의 W, H, FOOT, CLOCK_W와 같아야 한다)
+    static final int IMG_W = 758, IMG_H = 1024, FOOT = IMG_H - 62, CLOCK_W = 372;
+    static final int CLOCK_BASE = 118, CLOCK_SIZE = 116, DATE_BASE = 174, DATE_SIZE = 34, FOOT_SIZE = 22;
+    static final int DARK = Color.rgb(80, 80, 80);
+
     final Handler handler = new Handler();
     final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.KOREA);
-    final SimpleDateFormat dateFmt = new SimpleDateFormat("M월 d일 EEEE", Locale.KOREA);
-    TextView clock, date, status;
+    final SimpleDateFormat dateFmt = new SimpleDateFormat("M월 d일 (E)", Locale.KOREA);
+    TextView clock, date, left, dots, right;
     String fetchMsg = "";
+    boolean fetchFailed;
     int battery = -1;
     boolean charging;
     int wifi = -2; // -2 모름, -1 끊김, 0~4 신호 세기
-    static final String[] WIFI_WORD = {"매우 약함", "약함", "보통", "좋음", "아주 좋음"};
     ImageView image;
     SharedPreferences prefs;
     WifiManager.WifiLock wifiLock;
     boolean loading; // UI 스레드에서만 읽고 씀
-    // 0 메인(시계 + 날씨 + 준비물 한 줄), 1 상세: 학교 알림장(하이클래스) + 유치원 알림(키즈노트+소식지),
+    // 0 홈(시계 + 날씨 + 학교·유치원 한 줄씩), 1 알림장: 학교 알림장(하이클래스) + 유치원 알림(키즈노트+소식지),
     // 2 오늘·내일 식단, 3 학교(급식·학사일정, 나이스).
-    // 서버 파일: crema.png, crema_kidsnote.png, crema_menu.png, crema_school.png (못 받은 그림은 "준비 중"으로 보인다)
-    // 오른쪽 버튼(오른쪽 1/3 탭)은 다음 페이지, 왼쪽 버튼(왼쪽 1/3 탭)은 이전 페이지. 3분 지나면 메인으로.
-    // 시계·날짜는 메인에서만 보인다. 다른 페이지는 그림이 화면을 거의 다 쓴다(서버도 그 크기 758×980으로 그린다).
+    // 서버 파일: crema.png, crema_kidsnote.png, crema_menu.png, crema_school.png. 받은 적 없는 그림의 페이지는 건너뛴다.
+    // 오른쪽 버튼(오른쪽 1/3 탭)은 다음 페이지, 왼쪽 버튼(왼쪽 1/3 탭)은 이전 페이지. 3분 지나면 홈으로.
     static final String[] PAGE_SUFFIX = {"", "_kidsnote", "_menu", "_school"};
+    static final String[] PAGE_NAME = {"홈", "알림장", "식단", "학교"};
     static final long BACK_HOME_MS = 3 * 60 * 1000L;
     final Bitmap[] pics = new Bitmap[PAGE_SUFFIX.length];
     int page = 0;
     float touchX;
     static final long LIGHT_MS = 60 * 1000L;
+    // 크레마 프런트라이트는 창 밝기(screenBrightness)를 따라오지 않는다. sysfs 백라이트(권한 666, 0~160)에 직접 쓴다.
+    static final String BACKLIGHT = "/sys/class/backlight/pwm-backlight.0/brightness";
+    static final int LIGHT_LEVEL = 100;
     boolean lightOn, visible;
     int updateCode = -1; // 서버 APK의 versionCode
 
@@ -114,21 +131,22 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getPreferences(MODE_PRIVATE);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.WHITE);
-        clock = text(110, true);
-        date = text(28, false);
-        status = text(12, false);
-        status.setTextColor(Color.GRAY);
         image = new ImageView(this);
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        root.addView(clock);
-        root.addView(date);
-        root.addView(image, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.addView(status);
-        root.setOnLongClickListener(new View.OnLongClickListener() {
-            public boolean onLongClick(View v) { showMenu(); return true; }
+        root.addView(image, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        clock = overlay(root, true, Color.BLACK);
+        date = overlay(root, true, Color.BLACK);
+        left = overlay(root, false, DARK);
+        dots = overlay(root, false, Color.BLACK);
+        right = overlay(root, false, DARK);
+        dots.setGravity(Gravity.CENTER_HORIZONTAL);
+        right.setGravity(Gravity.RIGHT);
+        root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (r - l != or - ol || b - t != ob - ot) placeOverlay(r - l, b - t);
+            }
         });
         image.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View v) { showMenu(); return true; }
@@ -157,6 +175,50 @@ public class MainActivity extends Activity {
         handler.post(fetch);
     }
 
+    TextView overlay(FrameLayout root, boolean bold, int color) {
+        TextView t = new TextView(this);
+        t.setTextColor(color);
+        t.setIncludeFontPadding(false);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        // 글자를 눌러도 그림의 탭·길게 누르기가 그대로 먹게
+        t.setClickable(false);
+        t.setFocusable(false);
+        root.addView(t, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return t;
+    }
+
+    /** 그림(FIT_CENTER)이 화면에 놓인 자리에 맞춰 글자 크기와 위치를 정한다. */
+    void placeOverlay(int vw, int vh) {
+        float s = Math.min(vw / (float) IMG_W, vh / (float) IMG_H);
+        float ox = (vw - IMG_W * s) / 2, oy = (vh - IMG_H * s) / 2;
+        // 시계: 시계 자리(x 24 ~ CLOCK_W-24)에 들어가도록 글씨 크기를 맞춘다
+        float size = CLOCK_SIZE * s;
+        Paint p = new Paint(clock.getPaint());
+        p.setTextSize(size);
+        float room = (CLOCK_W - 48) * s;
+        if (p.measureText("00:00") > room) size *= room / p.measureText("00:00");
+        put(clock, size, ox + 24 * s, oy + CLOCK_BASE * s, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        put(date, DATE_SIZE * s, ox + 26 * s, oy + DATE_BASE * s, ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        // 바닥 줄 아래 한 줄(가운데 높이 FOOT + 31): 왼쪽 이전 페이지, 가운데 점, 오른쪽 다음 페이지·배터리·갱신 시각
+        float mid = oy + (FOOT + 31) * s, half = (IMG_W / 2f - 70) * s;
+        put(left, FOOT_SIZE * s, ox + 24 * s, mid, (int) half, false);
+        put(dots, FOOT_SIZE * s, ox, mid, (int) (IMG_W * s), false);
+        put(right, FOOT_SIZE * s, ox + (IMG_W - 24) * s - half, mid, (int) half, false);
+    }
+
+    /** baseline이면 y가 글자 바닥선, 아니면 글자 가운데 높이. */
+    void put(TextView t, float px, float x, float y, int width, boolean baseline) {
+        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, px);
+        Paint.FontMetrics fm = t.getPaint().getFontMetrics();
+        float top = baseline ? y + fm.ascent : y - (fm.descent - fm.ascent) / 2;
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = Math.round(x);
+        lp.topMargin = Math.round(top);
+        t.setLayoutParams(lp);
+    }
+
     @Override
     protected void onResume() { super.onResume(); visible = true; }
 
@@ -170,16 +232,25 @@ public class MainActivity extends Activity {
         if (visible && intent.hasCategory(Intent.CATEGORY_HOME)) setLight(!lightOn);
     }
 
-    // shortcut: 창 밝기로 조명을 켜고 끈다. 크레마 조명이 따라오지 않으면 제조사 방식으로 바꿔야 함
     void setLight(boolean on) {
         lightOn = on;
-        WindowManager.LayoutParams lp = getWindow().getAttributes();
-        lp.screenBrightness = on ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL
-                : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF;
-        getWindow().setAttributes(lp);
+        String err = writeSys(BACKLIGHT, on ? LIGHT_LEVEL : 0);
         handler.removeCallbacks(lightOff);
         if (on) handler.postDelayed(lightOff, LIGHT_MS);
-        if (status != null) status.setText(on ? "조명 켬 (1분 뒤 꺼짐)" : "조명 끔");
+        if (right != null) right.setText(err != null ? "조명 실패: " + err : on ? "조명 켬 (1분 뒤 꺼짐)" : "조명 끔");
+    }
+
+    static String writeSys(String path, int value) {
+        FileWriter w = null;
+        try {
+            w = new FileWriter(path);
+            w.write(String.valueOf(value));
+            return null;
+        } catch (IOException e) {
+            return e.getMessage();
+        } finally {
+            if (w != null) try { w.close(); } catch (IOException ignored) { }
+        }
     }
 
     @Override
@@ -189,23 +260,13 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    TextView text(float sp, boolean bold) {
-        TextView t = new TextView(this);
-        t.setTextSize(sp);
-        t.setTextColor(Color.BLACK);
-        t.setGravity(Gravity.CENTER_HORIZONTAL);
-        if (bold) t.setTypeface(null, android.graphics.Typeface.BOLD);
-        t.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return t;
-    }
-
     /** -1: 끊김, 0~4: 신호 세기 (ACCESS_WIFI_STATE 권한만 필요) */
     int wifiLevel() {
         WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
         if (wm == null || !wm.isWifiEnabled()) return -1;
         WifiInfo info = wm.getConnectionInfo();
         if (info == null || info.getNetworkId() == -1 || info.getIpAddress() == 0) return -1;
-        return WifiManager.calculateSignalLevel(info.getRssi(), WIFI_WORD.length);
+        return WifiManager.calculateSignalLevel(info.getRssi(), 5);
     }
 
     int currentCode() {
@@ -277,27 +338,39 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    // 맨 아래 작은 글씨: "● ○ ○   배터리 85% 충전 중 · 와이파이 좋음 · 갱신 12:50"
+    /** 받은 그림이 있는 페이지만 보인다(홈은 늘). */
+    boolean available(int p) { return p == 0 || pics[p] != null; }
+
+    /** d = 1: 다음, d = -1: 이전 보이는 페이지 (끝에서는 처음으로). */
+    int neighbor(int d) {
+        int n = PAGE_SUFFIX.length, p = page;
+        for (int i = 0; i < n; i++) {
+            p = (p + d + n) % n;
+            if (available(p)) return p;
+        }
+        return page;
+    }
+
+    // 바닥 줄 아래: 왼쪽 "◀ 홈", 가운데 "○ ● ○", 오른쪽 "식단 ▶ · 85%" (홈에서는 "85% · 12:50")
     void showStatus() {
-        StringBuilder s = new StringBuilder(dots()).append("   ");
-        int head = s.length();
-        if (battery >= 0) s.append("배터리 ").append(battery).append('%').append(charging ? " 충전 중" : "");
-        if (wifi != -2) s.append(s.length() > head ? " · " : "").append(wifi < 0 ? "와이파이 끊김" : "와이파이 " + WIFI_WORD[wifi]);
-        if (fetchMsg.length() > 0) s.append(s.length() > head ? " · " : "").append(fetchMsg);
-        if (updateCode > currentCode()) s.append(" · 업데이트 있음 (길게 눌러 설치)");
-        status.setText(s.toString());
-    }
-
-    /** 페이지 점: 지금 페이지는 ●, 나머지는 ○ */
-    String dots() {
         StringBuilder d = new StringBuilder();
-        for (int i = 0; i < PAGE_SUFFIX.length; i++) d.append(i == 0 ? "" : " ").append(i == page ? '●' : '○');
-        return d.toString();
+        for (int i = 0; i < PAGE_SUFFIX.length; i++) {
+            if (!available(i)) continue;
+            d.append(d.length() == 0 ? "" : "  ").append(i == page ? '●' : '○');
+        }
+        dots.setText(d.toString());
+        left.setText(page == 0 ? "" : "◀ " + PAGE_NAME[neighbor(-1)]);
+        StringBuilder r = new StringBuilder();
+        if (updateCode > currentCode()) r.append("업데이트 있음 (길게 눌러 설치) · ");
+        if (wifi == -1) r.append("와이파이 끊김 · ");
+        if (page != 0) r.append(PAGE_NAME[neighbor(1)]).append(" ▶ · ");
+        if (battery >= 0) r.append(charging ? "충전 중 " : "").append(battery).append('%');
+        if (page == 0 || fetchFailed) r.append(r.length() > 0 ? " · " : "").append(fetchMsg);
+        right.setText(r.toString());
     }
 
-    /** d = 1: 다음 페이지, d = -1: 이전 페이지 (끝에서는 처음으로 돌아감) */
     void step(int d) {
-        showPage((page + d + PAGE_SUFFIX.length) % PAGE_SUFFIX.length);
+        showPage(neighbor(d));
     }
 
     void showPage(int p) {
@@ -308,8 +381,7 @@ public class MainActivity extends Activity {
         image.setImageBitmap(pics[p]);
         handler.removeCallbacks(backHome);
         if (p != 0) handler.postDelayed(backHome, BACK_HOME_MS);
-        if (p != 0 && pics[p] == null) status.setText(dots() + "   이 화면은 아직 준비 중이에요");
-        else showStatus();
+        showStatus();
     }
 
     @Override
@@ -320,8 +392,8 @@ public class MainActivity extends Activity {
             case KeyEvent.KEYCODE_PAGE_DOWN: case KeyEvent.KEYCODE_DPAD_RIGHT: case KeyEvent.KEYCODE_DPAD_DOWN:
                 step(1); return true;
             default:
-                // 크레마 옆 버튼이 어떤 코드로 오는지 모르므로 화면에 띄워 확인
-                status.setText("키 코드 " + keyCode + " (" + KeyEvent.keyCodeToString(keyCode) + ")");
+                // 모르는 키는 오른쪽 아래에 코드를 띄워 확인 (다음 상태 갱신 때 지워진다)
+                right.setText("키 코드 " + keyCode + " (" + KeyEvent.keyCodeToString(keyCode) + ")");
                 return super.onKeyDown(keyCode, event);
         }
     }
@@ -333,7 +405,7 @@ public class MainActivity extends Activity {
             try {
                 got[i] = fetchBitmap(url.replace(".png", PAGE_SUFFIX[i] + ".png"));
             } catch (Exception e) {
-                if (i == 0) error = e.getClass().getSimpleName() + ": " + e.getMessage(); // 상태줄은 메인 그림 기준
+                if (i == 0) error = e.getClass().getSimpleName() + ": " + e.getMessage(); // 상태는 메인 그림 기준
             }
         }
         final String err = error;
@@ -344,8 +416,9 @@ public class MainActivity extends Activity {
                 updateCode = code;
                 String now = timeFmt.format(new Date());
                 for (int i = 0; i < got.length; i++) if (got[i] != null) pics[i] = got[i]; // 실패하면 이전 그림 유지
-                fetchMsg = err == null ? "갱신 " + now : "실패 " + now + " · " + err;
-                showPage(page);
+                fetchFailed = err != null;
+                fetchMsg = err == null ? now : "실패 " + now + " · " + err;
+                showPage(available(page) ? page : 0);
                 handler.removeCallbacks(fetch);
                 handler.postDelayed(fetch, err == null ? OK_INTERVAL_MS : RETRY_MS);
             }
