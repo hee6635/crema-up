@@ -53,10 +53,11 @@ public class MainActivity extends Activity {
     SharedPreferences prefs;
     WifiManager.WifiLock wifiLock;
     boolean loading; // UI 스레드에서만 읽고 씀
-    // 0 메인, 1 키즈노트(왼쪽 버튼), 2 하이클래스(오른쪽 버튼). 서버 파일: crema.png, crema_kidsnote.png, crema_hiclass.png
-    static final String[] PAGE_SUFFIX = {"", "_kidsnote", "_hiclass"};
+    // 0 메인, 1 유치원 알림(키즈노트+소식지), 2 오늘·내일 식단. 서버 파일: crema.png, crema_kidsnote.png, crema_menu.png
+    // 오른쪽 버튼(오른쪽 1/3 탭)은 다음 페이지, 왼쪽 버튼(왼쪽 1/3 탭)은 이전 페이지. 3분 지나면 메인으로.
+    static final String[] PAGE_SUFFIX = {"", "_kidsnote", "_menu"};
     static final long BACK_HOME_MS = 3 * 60 * 1000L;
-    final Bitmap[] pics = new Bitmap[3];
+    final Bitmap[] pics = new Bitmap[PAGE_SUFFIX.length];
     int page = 0;
     float touchX;
 
@@ -125,8 +126,8 @@ public class MainActivity extends Activity {
         image.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 float w = v.getWidth();
-                if (touchX < w / 3) toggle(1);
-                else if (touchX > w * 2 / 3) toggle(2);
+                if (touchX < w / 3) step(-1);
+                else if (touchX > w * 2 / 3) step(1);
             }
         });
         setContentView(root);
@@ -164,17 +165,26 @@ public class MainActivity extends Activity {
         return WifiManager.calculateSignalLevel(info.getRssi(), WIFI_WORD.length);
     }
 
-    // 맨 아래 작은 글씨: "배터리 85% 충전 중 · 와이파이 좋음 · 갱신 12:50"
+    // 맨 아래 작은 글씨: "● ○ ○   배터리 85% 충전 중 · 와이파이 좋음 · 갱신 12:50"
     void showStatus() {
-        StringBuilder s = new StringBuilder();
+        StringBuilder s = new StringBuilder(dots()).append("   ");
+        int head = s.length();
         if (battery >= 0) s.append("배터리 ").append(battery).append('%').append(charging ? " 충전 중" : "");
-        if (wifi != -2) s.append(s.length() > 0 ? " · " : "").append(wifi < 0 ? "와이파이 끊김" : "와이파이 " + WIFI_WORD[wifi]);
-        if (fetchMsg.length() > 0) s.append(s.length() > 0 ? " · " : "").append(fetchMsg);
+        if (wifi != -2) s.append(s.length() > head ? " · " : "").append(wifi < 0 ? "와이파이 끊김" : "와이파이 " + WIFI_WORD[wifi]);
+        if (fetchMsg.length() > 0) s.append(s.length() > head ? " · " : "").append(fetchMsg);
         status.setText(s.toString());
     }
 
-    void toggle(int p) {
-        showPage(page == p ? 0 : p);
+    /** 페이지 점: 지금 페이지는 ●, 나머지는 ○ */
+    String dots() {
+        StringBuilder d = new StringBuilder();
+        for (int i = 0; i < PAGE_SUFFIX.length; i++) d.append(i == 0 ? "" : " ").append(i == page ? '●' : '○');
+        return d.toString();
+    }
+
+    /** d = 1: 다음 페이지, d = -1: 이전 페이지 (끝에서는 처음으로 돌아감) */
+    void step(int d) {
+        showPage((page + d + PAGE_SUFFIX.length) % PAGE_SUFFIX.length);
     }
 
     void showPage(int p) {
@@ -182,7 +192,7 @@ public class MainActivity extends Activity {
         image.setImageBitmap(pics[p]);
         handler.removeCallbacks(backHome);
         if (p != 0) handler.postDelayed(backHome, BACK_HOME_MS);
-        if (p != 0 && pics[p] == null) status.setText("이 화면은 아직 준비 중이에요");
+        if (p != 0 && pics[p] == null) status.setText(dots() + "   이 화면은 아직 준비 중이에요");
         else showStatus();
     }
 
@@ -190,9 +200,9 @@ public class MainActivity extends Activity {
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_PAGE_UP: case KeyEvent.KEYCODE_DPAD_LEFT: case KeyEvent.KEYCODE_DPAD_UP:
-                toggle(1); return true;
+                step(-1); return true;
             case KeyEvent.KEYCODE_PAGE_DOWN: case KeyEvent.KEYCODE_DPAD_RIGHT: case KeyEvent.KEYCODE_DPAD_DOWN:
-                toggle(2); return true;
+                step(1); return true;
             default:
                 // 크레마 옆 버튼이 어떤 코드로 오는지 모르므로 화면에 띄워 확인
                 status.setText("키 코드 " + keyCode + " (" + KeyEvent.keyCodeToString(keyCode) + ")");

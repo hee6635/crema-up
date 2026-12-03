@@ -1,16 +1,22 @@
 """크레마 사운드업 대시보드용 흑백 PNG를 만든다 (AppDaemon 앱).
 
 시계/날짜는 크레마 앱이 직접 그리므로 여기서는 그리지 않는다.
-render()는 HA와 무관한 순수 함수라 로컬에서 바로 시험할 수 있다 (맨 아래 __main__).
+그림 세 장: crema.png(날씨 + 유치원 한 줄), crema_kidsnote.png(유치원 알림), crema_menu.png(오늘·내일 식단).
+render*()는 HA와 무관한 순수 함수라 로컬에서 바로 시험할 수 있다 (맨 아래 __main__).
 """
+import glob
+import json
 import os
 import re
-from datetime import date, datetime
+import threading
+import time
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw, ImageFont
 
 import digest
+import newsletter
 
 try:
     import hassapi as hass
@@ -21,6 +27,7 @@ except ImportError:  # 로컬 시험용
 TZ = ZoneInfo("Asia/Seoul")
 W, H = 758, 740  # 크레마 앱의 시계 아래 남는 영역. 앱이 FIT_CENTER로 맞추므로 대략이면 된다.
 BLACK, DARK, GRAY, WHITE = 0, 80, 150, 255
+ARCHIVE = "/homeassistant/.storage/kr_kidsnote_kit/archive"
 
 COND = {
     "sunny": "맑음", "clear-night": "맑음", "partlycloudy": "구름많음", "cloudy": "흐림",
@@ -30,6 +37,9 @@ COND = {
 }
 AIR = {"good": "좋음", "fair": "보통", "poor": "나쁨", "very_poor": "매우나쁨"}
 DAYS = "월화수목금토일"
+# 소식지 일정 이름에서 공지 문장과 맞춰 볼 낱말을 뽑을 때 뺄 흔한 말
+COMMON = {"체험", "행사", "활동", "교육", "놀이", "수업", "참여", "안내", "진행", "실시", "견학", "발표", "공연",
+          "만들기", "어린이", "유치원", "가정", "부모", "학부모", "원아", "모집", "신청", "제출", "납부", "우리"}
 
 
 def font(path, size, bold=False):
@@ -55,8 +65,60 @@ def local(iso):
         return None
 
 
-def render(d, font_path, now=None):
-    """d: 상태값 dict (collect() 참고). 흑백 Image를 돌려준다."""
+def wrap(g, text, f, width):
+    """글자 단위 줄바꿈 (한글은 띄어쓰기가 적어 단어 단위로는 넘친다)."""
+    lines, cur = [], ""
+    for ch in text:
+        if g.textlength(cur + ch, font=f) > width:
+            lines.append(cur)
+            cur = ch.lstrip()
+        else:
+            cur += ch
+    return lines + [cur] if cur else lines
+
+
+def pack(g, items, f, width, sep=" · "):
+    """메뉴·준비물 이름이 줄 사이에서 잘리지 않게 이름 단위로 줄을 채운다."""
+    lines, cur = [], ""
+    for it in items:
+        cand = cur + sep + it if cur else it
+        if g.textlength(cand, font=f) <= width:
+            cur = cand
+            continue
+        if cur:
+            lines.append(cur)
+        parts = wrap(g, it, f, width) or [it]
+        lines += parts[:-1]
+        cur = parts[-1]
+    return lines + [cur] if cur else lines
+
+
+def fit(g, text, f, width):
+    """한 줄에 안 들어가면 끝을 …로 줄인다."""
+    if g.textlength(text, font=f) <= width:
+        return text
+    while text and g.textlength(text + "…", font=f) > width:
+        text = text[:-1]
+    return text + "…"
+
+
+def day_label(d, today):
+    if d == today:
+        return "오늘"
+    if d == today + timedelta(days=1):
+        return "내일"
+    return f"{d.month}/{d.day} {DAYS[d.weekday()]}"
+
+
+def next_school_day(today):
+    d = today + timedelta(days=1)
+    while d.weekday() > 4:
+        d += timedelta(days=1)
+    return d
+
+
+def render(d, font_path, now=None, teaser=""):
+    """d: 상태값 dict (collect() 참고). teaser: 맨 아래 유치원 한 줄. 흑백 Image를 돌려준다."""
     now = now or datetime.now(TZ)
     img = Image.new("L", (W, H), WHITE)
     g = ImageDraw.Draw(img)
@@ -106,18 +168,25 @@ def render(d, font_path, now=None):
     y += 150
     line(y)
 
-    # 4) 일별 예보: 오늘 포함 4일
+    # 4) 일별 예보: 오늘 포함 4일 (아래에 유치원 한 줄이 있으면 줄 간격을 줄인다)
     y += 12
+    row, size = (38, 28) if teaser else (48, 30)
     for day in (d.get("daily") or [])[:4]:
         t = local(day.get("datetime"))
         name = "오늘" if t and t.date() == now.date() else (DAYS[t.weekday()] if t else "-")
-        g.text((40, y), name, font=F(30, True), fill=BLACK)
-        g.text((150, y), COND.get(day.get("condition"), "-"), font=F(30), fill=BLACK)
-        g.text((430, y), f"{num(day.get('templow'))}° / {num(day.get('temperature'))}°", font=F(30, True), fill=BLACK)
-        g.text((W - 40, y), f"{num(day.get('precipitation_probability'))}%", font=F(26), fill=GRAY, anchor="ra")
-        y += 48
+        g.text((40, y), name, font=F(size, True), fill=BLACK)
+        g.text((150, y), COND.get(day.get("condition"), "-"), font=F(size), fill=BLACK)
+        g.text((430, y), f"{num(day.get('templow'))}° / {num(day.get('temperature'))}°", font=F(size, True), fill=BLACK)
+        g.text((W - 40, y), f"{num(day.get('precipitation_probability'))}%", font=F(size - 4), fill=GRAY, anchor="ra")
+        y += row
 
-    # 5) 바닥: 해 + 갱신 시각
+    # 5) 유치원 한 줄: 내일 일정·준비물 (자세한 건 다음 페이지)
+    if teaser:
+        y += 4
+        g.rectangle([24, y, W - 24, y + 1], fill=GRAY)
+        g.text((24, y + 10), fit(g, teaser, F(28, True), W - 48), font=F(28, True), fill=BLACK)
+
+    # 6) 바닥: 해 + 갱신 시각
     rise, sset = local(d.get("sunrise")), local(d.get("sunset"))
     foot = f"일출 {rise:%H:%M}  일몰 {sset:%H:%M}" if rise and sset else ""
     g.text((24, H - 36), foot, font=F(22), fill=GRAY)
@@ -125,50 +194,110 @@ def render(d, font_path, now=None):
     return img
 
 
-def wrap(g, text, f, width):
-    """글자 단위 줄바꿈 (한글은 띄어쓰기가 적어 단어 단위로는 넘친다)."""
-    lines, cur = [], ""
-    for ch in text:
-        if g.textlength(cur + ch, font=f) > width:
-            lines.append(cur)
-            cur = ch.lstrip()
-        else:
-            cur += ch
-    return lines + [cur] if cur else lines
-
-
-def render_kids(title, d, font_path, now=None):
-    """d: digest() 결과 + 'error'(선택). 준비물 목록과 공지 목록을 그린다."""
+def render_kids(title, items, font_path, now=None):
+    """items: [{'day': date|None, 'end': date|None, 'text', 'bring': [...], 'note'}] (날짜순). 일정·준비물을 그린다."""
     now = now or datetime.now(TZ)
+    today = now.date()
     img = Image.new("L", (W, H), WHITE)
     g = ImageDraw.Draw(img)
     F = lambda s, b=False: font(font_path, s, b)
     g.text((24, 12), title, font=F(44, True), fill=BLACK)
     g.rectangle([24, 76, W - 24, 79], fill=BLACK)
-    y = 94
-    if d.get("error"):
-        g.text((24, y), d["error"], font=F(30, True), fill=BLACK)
-        y += 50
-    sections = (("준비물", [s for s in d.get("supplies") or []]),
-                ("알림", [(n.get("text", "") + (f"  ~{n['due']}" if n.get("due") else "")) for n in d.get("notices") or []]))
-    for head, rows in sections:
-        if not rows:
-            continue
-        g.text((24, y), head, font=F(30, True), fill=DARK)
-        y += 44
-        for row in rows:
-            for i, part in enumerate(wrap(g, row, F(32, True), W - 90)):
+    y, X = 94, 190  # X: 날짜 칸 너비
+    for it in [i for i in items if i.get("day")]:
+        if y > H - 130:
+            break
+        start, end = it["day"], it.get("end")
+        label = f"{start.month}/{start.day}~{end.month}/{end.day}" if end else day_label(start, today)
+        g.text((24, y + 2), label, font=F(28, True), fill=BLACK)
+        head = it["text"] + (f" ({it['note']})" if it.get("note") else "")
+        for part in wrap(g, head, F(32, True), W - X - 24)[:2]:
+            g.text((X, y), part, font=F(32, True), fill=BLACK)
+            y += 42
+        if it.get("bring"):
+            for part in pack(g, it["bring"], F(28), W - X - 60)[:2]:
+                g.text((X, y), "□ " + part, font=F(28), fill=DARK)
+                y += 38
+        y += 12
+    undated = [i for i in items if not i.get("day")]
+    if undated and y <= H - 130:
+        g.text((24, y), "요즘 챙길 것", font=F(28, True), fill=DARK)
+        y += 42
+        for it in undated:
+            text = it["text"] + (" · " + " · ".join(it["bring"]) if it.get("bring") else "")
+            for k, part in enumerate(wrap(g, text, F(30, True), W - 90)[:2]):
                 if y > H - 70:
                     break
-                g.text((24, y), "□" if i == 0 else " ", font=F(32), fill=BLACK)
-                g.text((66, y), part, font=F(32, True), fill=BLACK)
-                y += 44
+                g.text((24, y), "□" if k == 0 else " ", font=F(30), fill=BLACK)
+                g.text((66, y), part, font=F(30, True), fill=BLACK)
+                y += 40
             y += 6
-        y += 14
-    if y == 94:
-        g.text((24, y), "새 준비물·알림 없음", font=F(32), fill=GRAY)
+    if not items:
+        g.text((24, y), "다가오는 일정·준비물 없음", font=F(32), fill=GRAY)
     g.text((W - 24, H - 36), f"{now:%H:%M} 갱신", font=F(22), fill=GRAY, anchor="ra")
     return img
+
+
+def render_menu(days, font_path, now=None):
+    """days: [{'title': '오늘 12/3 (목)', 'label', 'src', 'note', 'morning': [...], 'lunch': [...], 'afternoon': [...]}] 최대 2개."""
+    now = now or datetime.now(TZ)
+    img = Image.new("L", (W, H), WHITE)
+    g = ImageDraw.Draw(img)
+    F = lambda s, b=False: font(font_path, s, b)
+    half = (H - 40) // 2
+    for k, d in enumerate(days[:2]):
+        top = 6 + k * half
+        y = top
+        if k:
+            g.rectangle([24, y - 10, W - 24, y - 7], fill=BLACK)
+        g.text((24, y), d["title"], font=F(40, True), fill=BLACK)
+        if d.get("label"):
+            x = 24 + g.textlength(d["title"], font=F(40, True)) + 18
+            g.text((x, y + 9), fit(g, d["label"], F(30, True), W - x - 130), font=F(30, True), fill=DARK)
+        if d.get("src"):
+            g.text((W - 24, y + 16), d["src"], font=F(22), fill=GRAY, anchor="ra")
+        y += 58
+        g.rectangle([24, y, W - 24, y + 1], fill=GRAY)
+        y += 12
+        rows = [("오전", d.get("morning")), ("점심", d.get("lunch")), ("오후", d.get("afternoon"))]
+        if not any(v for _, v in rows):
+            g.text((24, y + 24), d.get("note") or "식단 정보 없음", font=F(40, True), fill=BLACK if d.get("note") else GRAY)
+            continue
+        for name, vals in rows:
+            if not vals:
+                continue
+            g.text((24, y + 6), name, font=F(26, True), fill=DARK)
+            for part in pack(g, vals, F(34, True), W - 134)[:3]:
+                if y > top + half - 56:
+                    break
+                g.text((110, y), part, font=F(34, True), fill=BLACK)
+                y += 44
+            y += 8
+    g.text((W - 24, H - 36), f"{now:%H:%M} 갱신", font=F(22), fill=GRAY, anchor="ra")
+    return img
+
+
+def teaser_text(items, now):
+    """맨 아래 한 줄: 아침(10시 전)엔 오늘 것, 그 뒤엔 다음 등원일 것. 없으면 가장 가까운 일정."""
+    today = now.date()
+    targets = ([today] if now.hour < 10 and today.weekday() < 5 else []) + [next_school_day(today)]
+    for t in targets:
+        for it in items:
+            start, end = it.get("day"), it.get("end")
+            if start and (start == t or (end and start <= t <= end)):
+                head = day_label(t, today) if t in (today, today + timedelta(days=1)) else f"{DAYS[t.weekday()]}요일"
+                s = f"{head} {it['text']}" + (f" ({it['note']})" if it.get("note") else "")
+                return s + (" · " + "·".join(it["bring"]) if it.get("bring") else "")
+    later = [it for it in items if it.get("day") and it["day"] > today]
+    if later:
+        d = later[0]["day"]
+        return f"다음 일정 {d.month}/{d.day}({DAYS[d.weekday()]}) {later[0]['text']}"
+    return ""
+
+
+def menu_title(d, today):
+    head = "오늘 " if d == today else ("내일 " if d == today + timedelta(days=1) else "")
+    return f"{head}{d.month}/{d.day} ({DAYS[d.weekday()]})"
 
 
 def recent(items, today, days):
@@ -184,24 +313,52 @@ def recent(items, today, days):
     return out
 
 
-def not_past(notices, today):
-    """마감일(due, '12/4')이 오늘보다 앞선 알림은 뺀다. 연도는 오늘과 가까운 쪽으로 맞춘다."""
-    out = []
-    for n in notices:
-        m = re.search(r"(\d{1,2})\s*/\s*(\d{1,2})", n.get("due") or "")
-        if m:
-            try:
-                due = date(today.year, int(m.group(1)), int(m.group(2)))
-                if (due - today).days > 180:  # 1월에 본 '12/30'은 작년
-                    due = due.replace(year=due.year - 1)
-                elif (today - due).days > 180:  # 12월에 본 '1/5'는 내년
-                    due = due.replace(year=due.year + 1)
-                if due < today:
-                    continue
-            except ValueError:
-                pass
-        out.append(n)
-    return out
+def words(text):
+    """일정 이름에서 맞춰 볼 낱말 (두 글자 이상, 흔한 말 빼고)."""
+    return {w for w in re.findall(r"[가-힣]{2,}", str(text or "")) if w not in COMMON}
+
+
+def by_class(e):
+    """반 이름으로 대상이 정해진 일정인지 ('7세'처럼 나이로 정해진 것은 아님)."""
+    return bool(e.get("for")) and not newsletter.ages_in(e["for"])
+
+
+def strip_classes(text, who):
+    """'가면무도회 (가반·나반)' → '가면무도회'. who: '가·나·다'처럼 적힌 반 이름들."""
+    out = text
+    for n in sorted((w for w in re.split(r"[·,、/\s]+", str(who or "")) if len(w) >= 2), key=len, reverse=True):
+        out = out.replace(n + "반", "").replace(n, "")
+    out = re.sub(r"\(\s*[·,、/\s]*\)", "", out)
+    return re.sub(r"\s{2,}", " ", out).strip(" ·,、/") or "행사"
+
+
+def closest(word, names):
+    """names(말 → 자모) 가운데 자모 몇 개만 다른 말. 없거나 후보가 둘이면 None."""
+    jw = newsletter.jamo(word)
+    limit = max(1, len(jw) // 5)
+    best, best_d, tie = None, limit + 1, False
+    for n, jn in names.items():
+        d = newsletter.distance(jw, jn, limit)
+        if d < best_d:
+            best, best_d, tie = n, d, False
+        elif d == best_d and best is not None:
+            tie = True
+    return None if tie else best
+
+
+def restore_names(items, plain):
+    """LLM이 일정·준비물 이름 글자를 바꿔 쓰면(담그기→담치기) 소식지·공지에 적힌 이름으로 되돌린다."""
+    texts = {p["text"]: newsletter.jamo(p["text"]) for p in plain if p.get("text")}
+    brings = {b: newsletter.jamo(b) for p in plain for b in p.get("bring") or []}
+    for it in items:
+        if it.get("text") and it["text"] not in texts:
+            it["text"] = closest(it["text"], texts) or it["text"]
+        it["bring"] = [b if b in brings else (closest(b, brings) or b) for b in it.get("bring") or []]
+    return items
+
+
+def md(d):
+    return f"{d.month}/{d.day}"
 
 
 def save(img, out):
@@ -210,10 +367,41 @@ def save(img, out):
     os.replace(tmp, out)  # 크레마가 반쯤 쓰인 파일을 받지 않도록 한 번에 교체
 
 
+def write_json(path, data):
+    tmp = f"{path}.{threading.get_ident()}.tmp"  # 그리기 스레드와 백그라운드 스레드가 겹쳐 써도 안 섞이게
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
 class Crema(Base):
     def initialize(self):
+        self._nl_thread = self._merge_thread = None
+        # 지난번 합친 결과: 앱이 다시 시작돼도 글이 그대로면 LLM을 다시 부르지 않는다
+        saved = newsletter.load_json(os.path.join(self.data_dir(), "merged.json")) or {}
+        self._raw, self._merge_key = saved.get("items"), saved.get("key")
+        self._items = []
         # AppDaemon 4.5: "now"는 첫 실행이 interval 뒤라서, 바로 한 번 그리도록 "immediate"를 쓴다
         self.run_every(self.update, "immediate", int(self.args.get("interval", 1800)))
+
+    # ---------- 설정 ----------
+    def archive(self):
+        return self.args.get("kidsnote_archive") or ARCHIVE
+
+    def data_dir(self):
+        d = self.args.get("data_dir") or "/homeassistant/crema"
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def class_name(self):
+        """names에서 '[반]'으로 가리는 이름('○○반')에서 '반'을 뗀 것. 소식지의 반 목록과 맞춰 볼 때만 쓴다."""
+        for k, v in (self.args.get("names") or {}).items():
+            if v == "[반]":
+                return k[:-1] if k.endswith("반") else k
+        return None
+
+    def age_on(self, day):
+        return newsletter.kid_age_on(day, self.args.get("kid_age"), self.args.get("kid_age_year"))
 
     def collect(self):
         s = lambda e, a=None: self.get_state(e, attribute=a)
@@ -236,29 +424,207 @@ class Crema(Base):
         }
 
     def update(self, kwargs):
-        out = self.args["output"]
-        save(render(self.collect(), self.args["font"]), out)
-        save(render_kids("키즈노트", self.kidsnote(), self.args["font"]), out.replace(".png", "_kidsnote.png"))
+        out, font_path = self.args["output"], self.args["font"]
+        now = datetime.now(TZ)
+        today = now.date()
+        # 메인 그림 먼저 (일정 합치기는 무료 LLM이라 20~40초 걸릴 수 있다)
+        teaser = teaser_text(self._items, now)
+        weather = self.collect()
+        save(render(weather, font_path, now, teaser), out)
+        issues = self.issues(today)  # 정리 규칙이 바뀌었으면 여기서 다시 정리해 저장한다 (아래 스레드보다 먼저)
+        self.newsletter_job(today)
+        self._items = self.merged_items(today, issues)
+        save(render_kids("유치원 알림", self._items, font_path, now), out.replace(".png", "_kidsnote.png"))
+        save(render_menu(self.menus(today, issues), font_path, now), out.replace(".png", "_menu.png"))
+        if teaser_text(self._items, now) != teaser:
+            save(render(weather, font_path, now, teaser_text(self._items, now)), out)
 
-    def kidsnote(self):
-        # 지난 내용은 보이지 않게: 게시일이 kidsnote_days(기본 7)일 넘은 항목은 빼고, 마감일이 지난 알림도 뺀다
-        today = datetime.now(TZ).date()
-        items = self.get_state("sensor.kr_kidsnote_kit_unchecked_supply_requests", attribute="items") or []
-        items = recent(items, today, int(self.args.get("kidsnote_days", 7)))
-        texts = [i.get("text") or "" for i in items[:10]]
-        # OpenRouter 키가 있으면 무료 모델, 없으면 Gemini 키를 쓴다
-        or_key = self.args.get("openrouter_key")
-        provider, api_key = ("openrouter", or_key) if or_key else ("gemini", self.args.get("gemini_key"))
-        # 같은 내용이면 LLM을 다시 부르지 않는다 (30분마다 호출 방지). 실패했으면 다음 차례에 다시 시도한다.
-        key = "\n".join(texts)
-        if key != getattr(self, "_kids_key", None):
-            self._kids = digest.digest(texts, self.args.get("names") or {}, api_key, "키즈노트", filter_lines=False,
-                                       provider=provider, models=self.args.get("openrouter_models"),
-                                       on_error=lambda m: self.log(m, level="WARNING"))
-            self.log(f"키즈노트 정리: {self._kids.get('by')} (문장 {len(texts)}개)")
-            if self._kids.get("by") != "keyword" or not api_key or not texts:
-                self._kids_key = key
-        return dict(self._kids, notices=not_past(self._kids.get("notices") or [], today))
+    # ---------- 월 소식지 ----------
+    def issues(self, today):
+        """읽어 둔 소식지(지난달 것부터), 최근 것 먼저."""
+        first = (today.year, today.month - 1) if today.month > 1 else (today.year - 1, 12)
+        out = []
+        for path in glob.glob(os.path.join(self.data_dir(), "newsletter-*.json")):
+            res = newsletter.load_json(path)
+            if isinstance(res, dict) and res.get("done") and (res.get("year", 0), res.get("month", 0)) >= first:
+                if res.get("v") != newsletter.ASSEMBLE_V:  # 정리 규칙이 바뀌었다
+                    write_json(path, newsletter.assemble(res, self.archive()))
+                out.append(res)
+        return sorted(out, key=lambda r: (r.get("year", 0), r.get("month", 0), r.get("posted", "")), reverse=True)
+
+    def newsletter_job(self, today):
+        """새 소식지가 있으면 백그라운드에서 읽는다 (무료 모델이 붐비면 수십 분 걸릴 수 있다).
+        대신 모델로 읽은 주가 있으면 30분마다 첫 모델로 한 번씩 다시 읽어 본다 (최대 upgrade_tries번)."""
+        key = self.args.get("openrouter_key")
+        if not key or (self._nl_thread and self._nl_thread.is_alive()):
+            return
+        todo, again = [], []
+        fallback = self.args.get("vision_fallback")
+        for meta, folder in newsletter.newsletters(self.archive()):
+            ym = newsletter.issue_month(meta)
+            if not ym or ym < (today.year, today.month):  # 지난달 호는 읽지 않는다
+                continue
+            path = os.path.join(self.data_dir(), f"newsletter-{meta.get('id')}.json")
+            prev = newsletter.load_json(path) or {}
+            if time.time() - prev.get("busy", 0) < 1200:  # 앱이 다시 불려도 읽던 스레드가 아직 돌고 있다
+                continue
+            if not prev.get("done"):
+                if prev.get("tries", 0) < int(self.args.get("newsletter_tries", 6)):
+                    todo.append((meta, folder, path, prev))
+            elif newsletter.weak_parts(prev, fallback) and prev.get("upgrades", 0) < int(self.args.get("upgrade_tries", 48)):
+                again.append((meta, folder, path, prev))
+        if todo or again:
+            self._nl_thread = threading.Thread(target=self.read_newsletters, args=(todo, again, key), daemon=True)
+            self._nl_thread.start()
+
+    def read_newsletters(self, todo, again, key):
+        changed = False
+        for meta, folder, path, prev in todo:
+            prev["tries"] = prev.get("tries", 0) + 1
+            write_json(path, dict(prev, busy=time.time()))
+            try:
+                res = newsletter.read_issue(
+                    meta, folder, self.archive(), key, models=self.args.get("vision_models"),
+                    fallback=self.args.get("vision_fallback"), prev=prev,
+                    save=lambda r: write_json(path, dict(r, busy=time.time())), log=self.log)
+                res.pop("busy", None)
+                write_json(path, res)
+                changed = True
+                self.log(f"소식지 {res['month']}월호 읽기 끝: 식단 {len(res['menu'])}일, 일정 {len(res['events'])}개")
+            except Exception as e:
+                saved = newsletter.load_json(path) or prev  # 끝난 주는 남기고, 다음 차례에 이어 읽게 표시만 지운다
+                saved.pop("busy", None)
+                write_json(path, saved)
+                self.log(f"소식지 읽기 실패 ({prev['tries']}번째, 30분 뒤 다시): {e}", level="WARNING")
+        for meta, folder, path, res in again:
+            res["upgrades"] = res.get("upgrades", 0) + 1
+            write_json(path, dict(res, busy=time.time()))
+            try:
+                changed = newsletter.upgrade(res, meta, folder, self.archive(), key, self.args.get("vision_models"),
+                                             self.args.get("vision_fallback"), log=self.log) or changed
+            except Exception as e:
+                self.log(f"소식지 다시 읽기 실패: {e}", level="WARNING")
+            write_json(path, res)
+        if changed:
+            try:
+                self.run_in(self.update, 2)  # 새 식단·일정으로 바로 다시 그린다
+            except Exception as e:
+                self.log(f"다시 그리기 예약 실패 (30분 뒤 갱신됨): {e}", level="WARNING")
+
+    # ---------- 일정 합치기 ----------
+    def merge_lines(self, today, issues):
+        """소식지 일정 + 키즈노트 준비물 + 최근 공지·알림장 문장. 줄마다 [올린 날 출처].
+        공지·알림장에서는 소식지 일정 이름(예: '김장')이 나오거나, '변경·취소' 말이 있거나,
+        (공지만) 날짜와 행사 말이 함께 있는 문장을 쓴다. 다른 나이만 적힌 문장은 집에서 뺀다.
+        두 번째 값은 LLM이 실패했을 때 그대로 보여 줄 목록(합치지 않은 것)."""
+        names = self.args.get("names") or {}
+        window = int(self.args.get("notice_days", 14))
+        lines, plain, topics, cls = [], [], set(), self.class_name()
+        kept = []
+        for res in issues:
+            posted = newsletter.kst_date(res.get("posted")) or today
+            for e in res.get("events") or []:
+                start = date.fromisoformat(e["date"])
+                end = date.fromisoformat(e["end"]) if e.get("end") else start
+                if end < today or (start - today).days > window or not newsletter.for_kid(e, self.age_on(start), cls):
+                    continue
+                kept.append((posted, start, end, e))
+        # 반마다 날짜가 다른 행사(예: 가면무도회 16일 몇 반, 17일 몇 반): 우리 반 날짜가 따로 있으면 전체 안내(16~17일)는 뺀다
+        mine = [(s, en, words(e["text"])) for _, s, en, e in kept if by_class(e)]
+        for posted, start, end, e in kept:
+            if not e.get("for") and any(start <= s <= end and (s, en) != (start, end) and w & words(e["text"])
+                                        for s, en, w in mine):
+                continue
+            text = strip_classes(e["text"], e["for"]) if by_class(e) else e["text"]  # 반 이름은 밖으로 보내지 않는다
+            when = md(start) + (f"~{md(end)}" if e.get("end") else "")
+            extra = (f" · 준비물: {', '.join(e['bring'])}" if e.get("bring") else "") + \
+                    (f" · 복장: {e['wear']}" if e.get("wear") else "")
+            lines.append(f"[{md(posted)} 소식지] {when} {text}{extra}")
+            plain.append({"date": md(start), "end": md(end) if e.get("end") else "", "text": text,
+                          "bring": e.get("bring") or [], "note": e.get("wear") or ""})
+            topics.update(words(text))
+        sensor = self.get_state("sensor.kr_kidsnote_kit_unchecked_supply_requests", attribute="items") or []
+        for i in recent(sensor, today, int(self.args.get("kidsnote_days", 7))):
+            p = newsletter.kst_date(str(i.get("posted") or "")[:10])
+            text = digest.mask(digest.clean(i.get("text") or ""), names)
+            lines.append(f"[{md(p) if p else ''} {i.get('source') or '공지'}] {text}")
+            plain.append({"date": "", "end": "", "text": text[:40], "bring": [], "note": ""})
+        age = self.age_on(today)
+        for posted, source, text in newsletter.recent_posts(self.archive(), today, window):
+            for s in digest.sentences(digest.clean(text)):
+                if not newsletter.age_ok(s, age):
+                    continue
+                dated, word = digest.DATE.search(s), any(k in s for k in digest.KEYWORDS)
+                change = any(k in s for k in digest.CHANGE) and (source == "알림장" or dated or word)
+                if change or any(t in s for t in topics) or (source == "공지" and dated and word):
+                    s = digest.mask(s, names)
+                    if cls:  # '○○반'은 mask가 가리고, '반' 없이 쓴 우리 반 이름도 가린다
+                        s = s.replace(cls, "[반]")
+                    lines.append(f"[{md(posted)} {source}] {s}")
+        return list(dict.fromkeys(l for l in lines if l.strip())), plain
+
+    def merged_items(self, today, issues):
+        """겹치지 않는 최신 일정·준비물 (날짜순, 날짜 없는 것은 뒤).
+        모은 글이 바뀌면 백그라운드에서 LLM으로 다시 합치고(무료 모델은 2~3분 걸리기도 한다), 끝나면 다시 그린다.
+        그동안은 지난번 합친 결과를, 그것도 없으면 합치지 않은 목록을 보여 준다."""
+        lines, plain = self.merge_lines(today, issues)
+        if not lines:
+            return []
+        key = today.isoformat() + "\n" + "\n".join(lines)
+        if key != self._merge_key and self.args.get("openrouter_key"):
+            self.start_merge(key, lines, plain, today)
+        raw = self._raw if self._raw is not None else plain
+        items = []
+        for it in raw:
+            start = newsletter.to_date(it.get("date"), today.year, today.month)
+            end = newsletter.to_date(it.get("end"), today.year, today.month)
+            if (end or start) and (end or start) < today:
+                continue
+            items.append({"day": start, "end": end if end and start and end > start else None,
+                          "text": it["text"], "bring": it.get("bring") or [], "note": it.get("note") or ""})
+        items.sort(key=lambda i: (i["day"] is None, i["day"] or today))
+        return items
+
+    def start_merge(self, key, lines, plain, today):
+        if self._merge_thread and self._merge_thread.is_alive():
+            return
+
+        def work():
+            try:
+                raw = digest.merge(lines, today, self.args["openrouter_key"], self.args.get("openrouter_models"))
+            except Exception as e:
+                self.log(f"일정 합치기 실패, 지난번 결과를 보여 줌 (30분 뒤 다시): {e}", level="WARNING")
+                return
+            self._raw, self._merge_key = restore_names(raw, plain), key
+            write_json(os.path.join(self.data_dir(), "merged.json"), {"key": key, "items": self._raw})
+            self.log(f"일정 합치기: 글 {len(lines)}줄 → {len(raw)}개")
+            self.run_in(self.update, 2)
+
+        self._merge_thread = threading.Thread(target=work, daemon=True)
+        self._merge_thread.start()
+
+    # ---------- 식단 ----------
+    def menus(self, today, issues):
+        """오늘(평일이면)과 다음 등원일 식단. 오늘 식단은 키즈노트에 올라오면(보통 12~13시) 그것을 쓴다."""
+        days = [today] if today.weekday() < 5 else []
+        d = today
+        while len(days) < 2:
+            d = next_school_day(d)
+            days.append(d)
+        out = []
+        for d in days:
+            plan = newsletter.menu_for(issues, d) or {}
+            entry = {"title": menu_title(d, today), "label": newsletter.clean_label(plan.get("label")), "note": plan.get("note") or "",
+                     "morning": plan.get("morning") or [], "lunch": plan.get("lunch") or [],
+                     "afternoon": plan.get("afternoon") or [], "src": "식단표" if plan else ""}
+            real = newsletter.daily_menu(self.archive(), d)
+            if real:
+                entry.update(real, src="키즈노트")
+            if not entry["note"]:  # 방학처럼 기간 일정이 걸친 날
+                entry["note"] = next((i["text"] for i in self._items if i.get("day") and i.get("end")
+                                      and i["day"] <= d <= i["end"]), "")
+            out.append(entry)
+        return out
 
 
 if __name__ == "__main__":
@@ -274,15 +640,17 @@ if __name__ == "__main__":
                    "templow": d - 3, "precipitation_probability": 60} for d in range(3, 8)],
         "sunrise": "2026-12-03T22:21:00+00:00", "sunset": "2026-12-03T08:12:00+00:00",
     }
-    im = render(fake, sys.argv[1], now)
+    items = [{"day": date(2026, 12, 4), "end": None, "text": "깍두기 담그기", "bring": ["앞치마", "머릿수건"], "note": "편한 복장"},
+             {"day": date(2026, 12, 28), "end": date(2027, 1, 8), "text": "겨울방학", "bring": [], "note": ""},
+             {"day": None, "end": None, "text": "겉옷은 날씨에 알맞게", "bring": [], "note": ""}]
+    im = render(fake, sys.argv[1], now, teaser_text(items, now))
     assert im.size == (W, H) and im.mode == "L"
     assert render({}, sys.argv[1], now).size == (W, H)  # 센서가 전부 없어도 죽지 않아야 함
     im.save(sys.argv[2])
-    kids = {"supplies": ["여벌옷 1벌", "실내화 (세탁 후)", "양치컵"],
-            "notices": [{"text": "현장체험학습 신청서 제출", "due": "12/4"},
-                        {"text": "다음 주 월요일 재롱잔치 리허설이 있어 하원 시간이 30분 늦어집니다", "due": ""}]}
-    k = render_kids("키즈노트", kids, sys.argv[1], now)
-    assert k.size == (W, H)
-    assert render_kids("키즈노트", {}, sys.argv[1], now).size == (W, H)
-    k.save(sys.argv[2].replace(".png", "_kidsnote.png"))
+    render_kids("유치원 알림", items, sys.argv[1], now).save(sys.argv[2].replace(".png", "_kidsnote.png"))
+    assert render_kids("유치원 알림", [], sys.argv[1], now).size == (W, H)
+    menu = [{"title": "오늘 12/3 (목)", "label": "무데이", "src": "키즈노트", "note": "", "morning": ["달걀죽"],
+             "lunch": ["수수밥", "조갯살맑은국", "고등어조림", "브로콜리무침", "배추김치"], "afternoon": ["카스테라", "우유"]},
+            {"title": "12/25 (금)", "label": "", "src": "식단표", "note": "성탄절", "morning": [], "lunch": [], "afternoon": []}]
+    render_menu(menu, sys.argv[1], now).save(sys.argv[2].replace(".png", "_menu.png"))
     print("ok", sys.argv[2])

@@ -15,6 +15,10 @@ import urllib.request
 
 KEYWORDS = ("준비물", "지참", "챙겨", "챙기", "가져오", "가져와", "보내주", "제출", "마감", "까지",
             "신청", "휴원", "휴업", "행사", "체험", "견학", "소풍", "발표", "공연", "입고", "복장", "도시락")
+# 일정이 바뀌거나 취소됐다는 말 (소식지보다 나중 글이 이기게 하려고 따로 모은다)
+CHANGE = ("변경", "취소", "연기", "미뤄", "미루", "앞당", "순연", "대신", "하지 않", "안 합니다", "없습니다",
+          "바뀌", "바꿔", "변동", "조정", "중지", "중단", "보류", "정정", "재공지")
+DATE = re.compile(r"\d{1,2}\s*월\s*\d{1,2}\s*일|\d{1,2}/\d{1,2}")
 PHONE = re.compile(r"0\d{1,2}[-. ]?\d{3,4}[-. ]?\d{4}")
 CLASS = re.compile(r"\d+\s*학년\s*\d+\s*반")
 # 이모지·기호 (Noto Sans KR에 없어 네모로 깨짐). □(U+25A1) 같은 도형 기호는 남긴다.
@@ -96,6 +100,48 @@ def gemini(lines, source, api_key, model=MODEL):
     with urllib.request.urlopen(req, timeout=60) as r:
         out = json.load(r)
     return parse(out["candidates"][0]["content"]["parts"][0]["text"])
+
+
+def merge_prompt(lines, today):
+    wd = "월화수목금토일"[today.weekday()]
+    return (f"오늘은 {today.year}년 {today.month}월 {today.day}일({wd})이다. 아래는 유치원 소식지·공지·알림장에서 뽑은 글이다. "
+            "줄 앞 [날짜 출처]는 그 글이 올라온 날과 출처다. [반]은 우리 아이 반이다.\n"
+            "오늘부터 앞으로의 일정과 아이 편에 보낼 준비물을 정리해라.\n"
+            "- 같은 일정이 여러 글에 나오면 하나로 합쳐라. 준비물·복장은 모아서 한 항목에 넣어라.\n"
+            "- 나중에 올라온 글이 날짜를 바꾸거나 취소했으면 가장 최근 글을 따르라. "
+            "취소된 일정은 note에 '취소'라고 쓰고 bring은 비워라. 날짜가 바뀐 일정은 새 날짜로 하나만 쓰고 "
+            "note 맨 앞에 '날짜 변경'이라고 써라(복장 안내가 있으면 ' · '로 이어 써라). 옛 날짜 항목은 따로 남기지 마라.\n"
+            "- 다른 반 이름만 적힌 일정은 빼라.\n"
+            "- text와 bring은 글에 적힌 말을 그대로 써라. 맞춤법을 고치거나 다른 말로 바꾸지 마라.\n"
+            "- date는 '12/4' 형식, 기간이면 end에 끝날. 날짜가 없는 당부나 준비물은 date를 빈 문자열로.\n"
+            "- text는 16자 이내, bring은 물건마다 10자 이내, note는 14자 이내(복장 안내 등).\n"
+            "- 지난 일정은 빼라. 없는 내용은 지어내지 마라.\n\n" + "\n".join(lines))
+
+
+def parse_items(text):
+    m = re.search(r"\{.*\}", text, re.S)
+    d = json.loads(m.group(0) if m else text)
+    out = []
+    for it in d.get("items") or []:
+        if isinstance(it, dict) and clean(it.get("text") or ""):
+            out.append({"date": str(it.get("date") or ""), "end": str(it.get("end") or ""),
+                        "text": clean(it.get("text")), "note": clean(it.get("note") or ""),
+                        "bring": [clean(b) for b in it.get("bring") or [] if clean(b)]})
+    return out
+
+
+def merge(lines, today, api_key, models=None):
+    """소식지 일정 + 공지·알림장 문장 → 겹치지 않는 최신 일정 목록. 실패하면 예외."""
+    body = {"models": list(models or OR_MODELS)[:3], "temperature": 0,
+            "messages": [{"role": "user", "content": merge_prompt(lines, today) +
+                          '\n\n다른 말 없이 JSON 객체 하나만 출력: {"items": [{"date": "12/4", "end": "", '
+                          '"text": "...", "bring": ["..."], "note": "..."}]}'}]}
+    req = urllib.request.Request(
+        "https://openrouter.ai/api/v1/chat/completions", data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}", "X-Title": "crema-up"})
+    with urllib.request.urlopen(req, timeout=240) as r:  # 백그라운드에서 부른다. 대신 모델은 2~3분 걸리기도 한다
+        out = json.load(r)
+    return parse_items(out["choices"][0]["message"]["content"])
 
 
 def digest(texts, names, api_key=None, source="알림장", filter_lines=True,

@@ -3,16 +3,24 @@
 crema:
   module: crema
   class: Crema
-  output: /homeassistant/www/crema.png   # → http://192.168.50.243/local/crema.png
+  output: /homeassistant/www/crema.png   # → /local/crema.png, crema_kidsnote.png, crema_menu.png
   font: /homeassistant/fonts/NotoSansKR.ttf
   interval: 1800
-  # 키즈노트 요약 (KR Kidsnote Kit 포크의 준비물 센서를 읽음). 키가 없거나 실패하면 키워드만으로 정리.
-  names: !secret crema_names        # 예: {"박민준": "아이", "민준": "아이", "김선영": "선생님"}
-  kidsnote_days: 7                  # 게시일이 이보다 오래된 준비물·알림은 안 보임 (마감일이 지난 알림도 안 보임)
-  # OpenRouter 키가 있으면 무료 모델을 쓰고, 없으면 Gemini 키를 쓴다
+  names: !secret crema_names        # 이름 → 가림말. 반 이름은 "[반]"으로 가린다. 예: {"박민준": "아이", "해님반": "[반]"}
+  kid_age: !secret crema_kid_age            # 아이 반 나이(한국식). 예: 5 → 소식지의 "7세만" 항목을 거른다
+  kid_age_year: !secret crema_kid_age_year  # 위 나이였던 학년도. 3월마다 저절로 한 살 올라간다. 예: 2025
+  # 키즈노트 키트 보관함 (공지·알림장·식단·소식지 사진)
+  kidsnote_archive: /homeassistant/.storage/kr_kidsnote_kit/archive
+  data_dir: /homeassistant/crema    # 소식지에서 읽은 식단·일정 (www 밖이라 외부에 공개되지 않음)
+  kidsnote_days: 7                  # 키즈노트 준비물 센서에서 이 날수보다 오래된 항목은 안 씀
+  notice_days: 14                   # 앞으로 이 날수 안의 일정만 보임
   openrouter_key: !secret openrouter_api_key
-  openrouter_models:                # 앞에서부터 시도, 최대 3개
+  openrouter_models:                # 일정 합치기(글). 앞에서부터 시도, 최대 3개
     - google/gemma-4-31b-it:free
     - google/gemma-4-26b-a4b-it:free
     - nvidia/nemotron-3.5-lightning:free
-  gemini_key: !secret gemini_api_key
+  vision_models:                    # 소식지 사진 읽기
+    - google/gemma-4-31b-it:free
+    - google/gemma-4-26b-a4b-it:free
+  vision_fallback:                  # Gemma가 계속 붐비면 한 번 쓴다 (글자가 조금 틀려서 키즈노트 식단 기록으로 고친다)
+    - nvidia/nemotron-3.5-super-vl:free
