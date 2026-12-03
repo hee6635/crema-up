@@ -2,7 +2,8 @@
 
 시계/날짜는 크레마 앱이 직접 그리므로 여기서는 그리지 않는다.
 그림 네 장: crema.png(날씨 + 유치원 한 줄), crema_kidsnote.png(유치원 알림), crema_menu.png(오늘·내일 식단),
-crema_school.png(학교 급식·학사일정, 나이스. school 설정이 있을 때만).
+crema_school.png(학교 급식·학사일정은 나이스, 알림장은 하이클래스. school 설정이 있을 때만).
+알림장은 집 PC가 하이클래스에서 읽어 이름을 가린 뒤 data_dir/hiclass.json에 넣어 준다(로그인은 PC 크롬에만 있다).
 render*()는 HA와 무관한 순수 함수라 로컬에서 바로 시험할 수 있다 (맨 아래 __main__).
 """
 import glob
@@ -30,6 +31,8 @@ TZ = ZoneInfo("Asia/Seoul")
 W, H = 758, 740  # 크레마 앱의 시계 아래 남는 영역. 앱이 FIT_CENTER로 맞추므로 대략이면 된다.
 BLACK, DARK, GRAY, WHITE = 0, 80, 150, 255
 ARCHIVE = "/homeassistant/.storage/kr_kidsnote_kit/archive"
+# 학교 알림장: 최근 며칠 안에 올라온 글을, 모두 합쳐 몇 줄까지. 몇 시부터 급식을 다음 날 것으로 보여 줄지.
+NOTE_DAYS, NOTE_LINES, NOTE_SWITCH_HOUR = 7, 7, 14
 
 COND = {
     "sunny": "맑음", "clear-night": "맑음", "partlycloudy": "구름많음", "cloudy": "흐림",
@@ -279,34 +282,122 @@ def render_menu(days, font_path, now=None):
     return img
 
 
-def render_school(meals, items, font_path, now=None, foot=""):
-    """학교 페이지. 위: 급식 두 날 meals [{'title', 'dishes': [...], 'kcal', 'note'}],
-    아래: 학사일정 items (neis.upcoming() 결과). foot: 왼쪽 아래 작은 글씨(출처, 받은 날, 빠진 줄)."""
+def note_label(d, today):
+    if d == today:
+        return "오늘"
+    if d == today - timedelta(days=1):
+        return "어제"
+    return f"{d.month}/{d.day} {DAYS[d.weekday()]}"
+
+
+def note_lines(g, text, f, width):
+    """알림장 글을 그릴 줄로 나눈다. '<안내>'처럼 머리말만 있는 줄은 다음 줄 앞에 붙여 한 줄을 아낀다.
+    문장이라 띄어쓰기에서 줄을 바꾸고, 한 줄보다 긴 낱말만 글자 단위로 자른다."""
+    lines, tag = [], ""
+    for raw in (text or "").split("\n"):
+        s = raw.strip()
+        if not s:
+            continue
+        if re.fullmatch(r"<[^<>]{1,8}>", s):
+            tag = f"{tag} {s}".strip()
+            continue
+        if tag:
+            s, tag = f"{tag} {s}", ""
+        lines += pack(g, s.split(), f, width, sep=" ")
+    return lines + (pack(g, tag.split(), f, width, sep=" ") if tag else [])
+
+
+def recent_notes(data, today, days=NOTE_DAYS, limit=3):
+    """hiclass.json → 최근 days일 안에 올라온 알림장, 새것부터 [{'day', 'text', 'files'}]."""
+    out = []
+    for n in (data or {}).get("notes") or []:
+        when = local(n.get("posted") or "")
+        text = "\n".join(s for s in ((n.get("title") or "").strip(), (n.get("text") or "").strip()) if s)
+        if when and text and today - timedelta(days=days) < when.date() <= today:
+            out.append({"day": when.date(), "text": text, "files": int(n.get("files") or 0), "at": when})
+    out.sort(key=lambda n: n["at"], reverse=True)
+    return out[:limit]
+
+
+def draw_notes(g, F, notes, today, y):
+    """학교 페이지 맨 위 알림장. 가장 새 글은 굵게, 그 전 글은 남는 줄만큼 흐리게. 다 그린 뒤의 y를 돌려준다."""
+    g.text((24, y), "알림장", font=F(30, True), fill=BLACK)
+    g.text((W - 24, y + 10), "하이클래스", font=F(22), fill=GRAY, anchor="ra")
+    y += 46
+    X, left = 130, NOTE_LINES  # X: 날짜 칸 너비, left: 남은 줄 수
+    width = W - X - 24
+    for k, n in enumerate(notes):
+        f = F(27, k == 0)
+        lines = note_lines(g, n["text"], f, width)
+        if not lines or left <= 0:
+            break
+        if len(lines) > left:  # 다 못 그리면 마지막 줄 끝을 …로
+            lines = lines[:left]
+            last = lines[-1]
+            while last and g.textlength(last + "…", font=f) > width:
+                last = last[:-1]
+            lines[-1] = last + "…"
+        top, color = y, BLACK if k == 0 else DARK
+        g.text((24, y + 2), note_label(n["day"], today), font=F(25, True), fill=color)
+        if n.get("files"):
+            g.text((24, y + 36), f"첨부 {n['files']}", font=F(20), fill=GRAY)
+        for part in lines:
+            g.text((X, y), part, font=f, fill=color)
+            y += 37
+        if n.get("files"):
+            y = max(y, top + 62)  # '첨부' 글씨가 다음 글 날짜와 겹치지 않게
+        left -= len(lines)
+        y += 6
+    g.rectangle([24, y, W - 24, y + 3], fill=BLACK)
+    return y + 16
+
+
+def render_school(meals, items, font_path, now=None, foot="", notes=None):
+    """학교 페이지. 알림장 notes(recent_notes() 결과)가 있으면 맨 위에 그리고 급식은 한 날만,
+    없으면 급식 두 날. 급식 meals [{'title', 'dishes': [...], 'kcal', 'note'}],
+    아래: 학사일정 items (neis.upcoming() 결과). foot: 왼쪽 아래 작은 글씨(출처, 받은 날, 빠진 줄, 로그인 필요)."""
     now = now or datetime.now(TZ)
     today = now.date()
     img = Image.new("L", (W, H), WHITE)
     g = ImageDraw.Draw(img)
     F = lambda s, b=False: font(font_path, s, b)
     y = 6
-    for k, m in enumerate(meals[:2]):
-        if k:
-            g.rectangle([24, y, W - 24, y + 1], fill=GRAY)
-            y += 12
-        g.text((24, y), m["title"], font=F(36, True), fill=BLACK)
-        g.text((W - 24, y + 12), "학교 급식" + (f" · {m['kcal']}" if m.get("kcal") else ""), font=F(22), fill=GRAY, anchor="ra")
-        y += 54
-        if m.get("dishes"):
-            for part in pack(g, m["dishes"], F(30, True), W - 48)[:3]:
-                g.text((24, y), part, font=F(30, True), fill=BLACK)
-                y += 40
-        else:
-            g.text((24, y), m.get("note") or "급식 정보 없음", font=F(32, True), fill=BLACK if m.get("note") else GRAY)
-            y += 44
-        y += 8
+    if notes:
+        y = draw_notes(g, F, notes, today, y)
+        for m in meals[:1]:
+            g.text((24, y), f"{m['title']} 급식", font=F(30, True), fill=BLACK)
+            if m.get("kcal"):
+                g.text((W - 24, y + 10), m["kcal"], font=F(22), fill=GRAY, anchor="ra")
+            y += 46
+            parts = pack(g, m["dishes"], F(28, True), W - 48)[:3] if m.get("dishes") else []
+            for part in parts:
+                g.text((24, y), part, font=F(28, True), fill=BLACK)
+                y += 38
+            if not parts:
+                g.text((24, y), m.get("note") or "급식 정보 없음", font=F(28, True), fill=BLACK if m.get("note") else GRAY)
+                y += 38
+            y += 6
+    else:
+        for k, m in enumerate(meals[:2]):
+            if k:
+                g.rectangle([24, y, W - 24, y + 1], fill=GRAY)
+                y += 12
+            g.text((24, y), m["title"], font=F(36, True), fill=BLACK)
+            g.text((W - 24, y + 12), "학교 급식" + (f" · {m['kcal']}" if m.get("kcal") else ""), font=F(22), fill=GRAY, anchor="ra")
+            y += 54
+            if m.get("dishes"):
+                for part in pack(g, m["dishes"], F(30, True), W - 48)[:3]:
+                    g.text((24, y), part, font=F(30, True), fill=BLACK)
+                    y += 40
+            else:
+                g.text((24, y), m.get("note") or "급식 정보 없음", font=F(32, True), fill=BLACK if m.get("note") else GRAY)
+                y += 44
+            y += 8
     g.rectangle([24, y, W - 24, y + 3], fill=BLACK)
     y += 14
     g.text((24, y), "학사일정", font=F(28, True), fill=DARK)
-    y += 44
+    y += 42 if notes else 44
+    row = 44 if notes else 46
     X = 190  # 날짜 칸 너비
     for it in items:
         if y > H - 84:
@@ -323,7 +414,7 @@ def render_school(meals, items, font_path, now=None, foot=""):
             text += " (휴업)"  # 개교기념일처럼 이름만으로는 쉬는 날인지 모르는 것
         g.text((24, y + 2), label, font=F(28, True), fill=BLACK)
         g.text((X, y), fit(g, text, F(30, True), W - X - 24), font=F(30, True), fill=BLACK)
-        y += 46
+        y += row
     if not items:
         g.text((24, y), "다가오는 학사일정 없음", font=F(30), fill=GRAY)
     if foot:
@@ -524,8 +615,8 @@ class Crema(Base):
         if self.school_cfg():
             try:
                 self.school_job(today)
-                meals, items, foot = self.school_view(today)
-                save(render_school(meals, items, font_path, now, foot), out.replace(".png", "_school.png"))
+                meals, items, foot, notes = self.school_view(today, now)
+                save(render_school(meals, items, font_path, now, foot, notes), out.replace(".png", "_school.png"))
             except Exception as e:  # 학교 페이지 문제로 다른 페이지가 멈추지 않게
                 self.log(f"학교 페이지 그리기 실패: {e}", level="WARNING")
         if teaser_text(self._items, now) != teaser:
@@ -755,9 +846,14 @@ class Crema(Base):
         self._school_thread = threading.Thread(target=work, daemon=True)
         self._school_thread.start()
 
-    def school_view(self, today):
-        """(급식 두 날, 학사일정, 바닥 글씨). 받아 둔 school.json으로 만든다.
-        급식은 오늘(평일이면)과 다음 평일. 급식이 없는 날은 그날의 쉬는 일정(방학·휴업일·공휴일)을 쓴다."""
+    def notes_path(self):
+        """하이클래스 알림장. 집 PC(homelab\\scripts\\hiclass-keepalive.ps1 -Notes)가 이름을 가려 써 넣는다."""
+        return os.path.join(self.data_dir(), "hiclass.json")
+
+    def school_view(self, today, now=None):
+        """(급식, 학사일정, 바닥 글씨, 알림장). 받아 둔 school.json과 hiclass.json으로 만든다.
+        급식은 오늘(평일이면)과 다음 평일. 급식이 없는 날은 그날의 쉬는 일정(방학·휴업일·공휴일)을 쓴다.
+        최근 알림장이 있으면 급식은 한 날만: 평일 NOTE_SWITCH_HOUR시 전에는 오늘, 그 뒤와 주말엔 다음 평일."""
         data = newsletter.load_json(self.school_path()) or {}
         until = date.fromisoformat(data["until"]) if data.get("until") else None
         items = neis.upcoming(data.get("events") or [], today, neis.grade_on(self.school_cfg() or {}, today), until=until)
@@ -780,7 +876,18 @@ class Crema(Base):
             foot += f" · {md(date.fromisoformat(got))}에 받음"
         if data.get("missing"):
             foot += f" · 인증키가 없어 일정 {data['missing']}줄 빠짐"
-        return meals, items, foot
+        hc = newsletter.load_json(self.notes_path()) or {}
+        notes = recent_notes(hc, today)
+        if notes and len(meals) > 1:
+            late = days[0] == today and now is not None and now.hour >= NOTE_SWITCH_HOUR
+            meals = meals[1:2] if late else meals[:1]
+        if hc.get("status") == "needs_login":
+            foot += " · 하이클래스 로그인 필요"
+        elif hc:
+            got = local(hc.get("fetched") or "")
+            if got and got.date() != today:
+                foot += f" · 알림장 {md(got.date())}에 받음"
+        return meals, items, foot, notes
 
 
 if __name__ == "__main__":
@@ -824,4 +931,11 @@ if __name__ == "__main__":
                      "dishes": ["녹두찹쌀밥", "닭곰탕", "연근조림", "숙주나물무침", "간장오리불고기", "가리비치즈구이", "배추김치", "우유"]},
                     {"title": "12/25 (금)", "kcal": "", "note": "성탄절", "dishes": []}]
     render_school(school_meals, upcoming, sys.argv[1], now, "나이스").save(sys.argv[2].replace(".png", "_school.png"))
+    hc = {"notes": [{"posted": "2026-12-02T13:02:25+09:00", "title": "", "files": 2,
+                     "text": "<안내>\n1. 미술 준비물: 색종이, 풀, 가위\n2. 금요일 받아쓰기 시험"},
+                    {"posted": "2026-12-01T13:57:55+09:00", "title": "", "files": 0, "text": "<우체통> 학교 안내문\n<안내> 내일 간식 준비"},
+                    {"posted": "2026-11-20T14:11:27+09:00", "title": "", "files": 0, "text": "오래된 글"}]}
+    notes = recent_notes(hc, now.date())
+    assert [n["day"] for n in notes] == [date(2026, 12, 2), date(2026, 12, 1)] and note_label(notes[0]["day"], now.date()) == "어제"
+    render_school(school_meals[:1], upcoming, sys.argv[1], now, "나이스", notes).save(sys.argv[2].replace(".png", "_school_notes.png"))
     print("ok", sys.argv[2])

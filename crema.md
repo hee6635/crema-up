@@ -12,6 +12,7 @@
 ### 설계
 ```
 HA 센서 + 키즈노트 보관함(공지·알림장·식단·소식지 사진) + 나이스 공개 API(학교 급식·학사일정)
+  + 하이클래스 학교 알림장 (집 PC가 하루 세 번 읽어 이름을 가린 뒤 /config/crema/hiclass.json에 둠)
   ↓ AppDaemon 애드온 (crema.py · digest.py · newsletter.py · neis.py, Pillow, 30분마다)
 /config/www/crema.png, crema_kidsnote.png, crema_menu.png, crema_school.png (758×740 흑백)
   ↓ HA가 그대로 내보냄 (로그인 불필요)
@@ -140,14 +141,18 @@ http://192.168.50.243/local/crema.png   ← 포트 80
   - `neis_key`: 나이스 인증키. 없으면 `""`.
   - AppDaemon은 `secrets.yaml`을 시작할 때만 읽는다. 새 비밀값을 넣었으면 애드온을 다시 시작한 뒤에 `apps.yaml`에서 써야 한다. 그러지 않으면 "not found in secrets file"로 앱 설정 전체를 못 읽어 모든 앱이 멈춘다.
 
-### 하이클래스 알림장 (조사만, 2026-12-03. 대시보드에는 아직 안 넣음)
+### 하이클래스 알림장 (2026-12-03, 학교 페이지 맨 위)
 학교 알림장은 하이클래스(www.hiclass.net)에만 있고 나이스에는 없다.
-- 소셜 로그인만 되는 웹앱이다. 웹은 `https://api.hiclass.net`을 `Authorization: Bearer <idToken>`으로 부른다. 읽기만 시험했다.
+- 소셜 로그인만 되는 웹앱이다. 웹은 `https://api.hiclass.net`을 `Authorization: Bearer <idToken>`으로 부른다. 읽기만 한다.
   - 반 목록 `POST /clazzSubscribeViews/!q?userId=<uuid>&masking=status&size=1000`, 게시판 `GET /clazzes/<classId>/board`(알림장은 `postType=NOTE`), 글 `GET /v2/clazzes/<classId>/post?...&postType=NOTE...`. 학부모 계정으로 모두 200이다.
 - 로그인은 집 Win VM의 전용 크롬 프로필에 남는다. localStorage에 idToken(48시간)과 refreshToken(7일, 쓸 때마다 새로 받음)이 있다.
   - 웹앱과 같은 방식으로 `POST https://oauth2client.hiclass.net/oauth/token`(Bearer refreshToken)을 부르면 새 idToken과 refreshToken을 받는다.
-  - Win VM 예약 작업이 매일 06:10에 그 프로필로 화면 없는 크롬을 열고, idToken이 24시간 안 남았으면 갱신한다. 결과는 HA `sensor.hiclass_login`(ok / needs_login / error)에 남는다.
-  - VM이 7일 넘게 꺼져 있었으면 다시 로그인해야 한다.
+  - Win VM 예약 작업이 매일 06:10·15:10·19:10에 그 프로필로 화면 없는 크롬을 열고, idToken이 24시간 안 남았으면 갱신한다. 결과는 HA `sensor.hiclass_login`(ok / needs_login / error, 속성 `notes`)에 남는다.
+  - VM이 7일 넘게 꺼져 있었으면 다시 로그인해야 한다. 그 프로필의 크롬 창이 열려 있으면 그 회차는 건너뛴다.
+- 알림장 읽기: 같은 크롬 페이지 안에서 반 목록 → 게시판 → 알림장 최근 10개를 3초 간격으로 부른다(요청은 반 목록 1번 + 반마다 2번). 교사는 보통 12~15시에 올린다.
+  - 그해 학년도(3월~이듬해 2월) 반을 고른다. 글은 HTML을 줄 단위 글로 바꾼다.
+  - 이름을 가린 뒤 날짜·글·첨부 수만 `/config/crema/hiclass.json`(웹으로 안 나가는 AppDaemon data_dir)에 쓴다. 실패하면 이전 글을 두고 `status`만 바꾼다.
+  - 가리는 이름: 하이클래스 응답의 이름 필드(반·담임·아이·학교·작성자), 집에 둔 이름(키즈노트 프로필, `crema_names`), "○○ 선생님", "담임 ○○", "N학년 N반", 전화번호.
 - 토큰과 쿠키는 크롬 프로필 밖으로 꺼내지 않는다(화면·파일·로그 어디에도). 스크립트는 이 저장소가 아니라 집 PC(`homelab\scripts\hiclass-*.ps1`)에 있다.
 
 ### PNG 내용 (crema.py)
@@ -166,8 +171,12 @@ http://192.168.50.243/local/crema.png   ← 포트 80
 - 방학·휴일처럼 식단이 없는 날은 그 사유를 크게 쓴다.
 
 `crema_school.png` (학교, `school` 설정이 있을 때만): 위에 오늘(평일이면)과 다음 평일 급식(오른쪽 위 "학교 급식 · kcal"), 아래에 앞으로 35일 학사일정.
+- 최근 7일 안의 알림장이 있으면 맨 위에 "알림장"을 그리고, 급식은 한 날만 쓴다(평일 14시 전에는 오늘, 그 뒤와 주말에는 다음 평일).
+  - 날짜 칸: 오늘 / 어제 / M/D 요일, 첨부가 있으면 그 아래 "첨부 N". 가장 새 글은 굵게, 그 전 글은 남는 줄만큼 흐리게. 모두 합쳐 7줄까지, 넘치면 끝을 …로.
+  - `<안내>`처럼 머리말만 있는 줄은 다음 줄 앞에 붙인다. 문장이라 띄어쓰기에서 줄을 바꾼다.
 - 급식이 없는 날은 그날의 쉬는 일정(방학·휴업일·공휴일)을 크게 쓴다.
 - 맨 아래 왼쪽: "나이스". 받은 날이 오늘이 아니면 "M/D에 받음", 키가 없어 빠진 줄이 있으면 그 수를 붙인다.
+  - 알림장을 오늘 못 받았으면 "알림장 M/D에 받음", 하이클래스 로그인이 풀렸으면 "하이클래스 로그인 필요"를 붙인다.
 
 글씨는 굵게, 흑백 위주로 쓰고 회색은 2단계까지만 쓴다.
 
