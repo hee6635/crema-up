@@ -60,9 +60,11 @@ public class MainActivity extends Activity {
     SharedPreferences prefs;
     WifiManager.WifiLock wifiLock;
     boolean loading; // UI 스레드에서만 읽고 씀
-    // 0 메인, 1 유치원 알림(키즈노트+소식지), 2 오늘·내일 식단, 3 학교(급식·학사일정, 나이스).
+    // 0 메인(시계 + 날씨 + 준비물 한 줄), 1 상세: 학교 알림장(하이클래스) + 유치원 알림(키즈노트+소식지),
+    // 2 오늘·내일 식단, 3 학교(급식·학사일정, 나이스).
     // 서버 파일: crema.png, crema_kidsnote.png, crema_menu.png, crema_school.png (못 받은 그림은 "준비 중"으로 보인다)
     // 오른쪽 버튼(오른쪽 1/3 탭)은 다음 페이지, 왼쪽 버튼(왼쪽 1/3 탭)은 이전 페이지. 3분 지나면 메인으로.
+    // 시계·날짜는 메인에서만 보인다. 다른 페이지는 그림이 화면을 거의 다 쓴다(서버도 그 크기 758×980으로 그린다).
     static final String[] PAGE_SUFFIX = {"", "_kidsnote", "_menu", "_school"};
     static final long BACK_HOME_MS = 3 * 60 * 1000L;
     final Bitmap[] pics = new Bitmap[PAGE_SUFFIX.length];
@@ -300,6 +302,9 @@ public class MainActivity extends Activity {
 
     void showPage(int p) {
         page = p;
+        int clockShown = p == 0 ? View.VISIBLE : View.GONE;
+        clock.setVisibility(clockShown);
+        date.setVisibility(clockShown);
         image.setImageBitmap(pics[p]);
         handler.removeCallbacks(backHome);
         if (p != 0) handler.postDelayed(backHome, BACK_HOME_MS);
