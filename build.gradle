@@ -1,0 +1,17 @@
+plugins { id 'com.android.application' version '8.7.3' }
+
+android {
+    namespace 'com.hee.cremaup'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.hee.cremaup'
+        minSdk 19 // 크레마 사운드업: Android 4.4.4
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
