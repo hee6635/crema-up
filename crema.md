@@ -53,6 +53,10 @@ http://192.168.50.243/local/crema.png   ← 포트 80
     - `openrouter/free` 자동 선택은 1.7B 소형 모델이 걸릴 때가 있어 쓰지 않는다.
   - 무료 한도: 하루 50회, 분당 20회. 응답은 20~40초 걸린다. 그래서 AppDaemon이 "Excessive time spent in callback" 경고를 남기지만 해롭지 않다. 메인 그림을 먼저 저장한다.
   - OpenRouter 키가 없으면 `gemini_key`를 쓴다.
+- **지난 내용은 안 보인다.**
+  - 게시일(posted)이 `kidsnote_days`(기본 7)일보다 오래된 항목은 빼고 정리한다.
+  - 정리된 알림 중 마감일(due, '12/4')이 오늘보다 앞선 것도 뺀다. 이 판단은 매번 그릴 때마다 한다.
+  - 키즈노트 키트의 "미확인 준비물" 센서는 확인 표시를 하기 전까지 오래된 항목을 계속 들고 있기 때문이다.
 - 내용이 바뀔 때만 LLM을 부른다. 실패하면 키워드 결과(문장 원문)를 보여 주고, 다음 30분 차례에 다시 시도한다. 실패 이유는 AppDaemon 로그에 WARNING으로 남는다.
 - AppDaemon `secrets.yaml`: `crema_names`(이름→가림말 dict), `openrouter_api_key`, `gemini_api_key`
 - 이모지는 Noto Sans KR에 없어서 네모로 깨진다. 그래서 `digest.clean()`으로 지운다.

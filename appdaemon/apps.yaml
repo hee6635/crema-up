@@ -8,6 +8,7 @@ crema:
   interval: 1800
   # 키즈노트 요약 (KR Kidsnote Kit 포크의 준비물 센서를 읽음). 키가 없거나 실패하면 키워드만으로 정리.
   names: !secret crema_names        # 예: {"박민준": "아이", "민준": "아이", "김선영": "선생님"}
+  kidsnote_days: 7                  # 게시일이 이보다 오래된 준비물·알림은 안 보임 (마감일이 지난 알림도 안 보임)
   # OpenRouter 키가 있으면 무료 모델을 쓰고, 없으면 Gemini 키를 쓴다
   openrouter_key: !secret openrouter_api_key
   openrouter_models:                # 앞에서부터 시도, 최대 3개

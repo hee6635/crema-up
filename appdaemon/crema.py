@@ -4,7 +4,8 @@
 render()는 HA와 무관한 순수 함수라 로컬에서 바로 시험할 수 있다 (맨 아래 __main__).
 """
 import os
-from datetime import datetime
+import re
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw, ImageFont
@@ -170,6 +171,39 @@ def render_kids(title, d, font_path, now=None):
     return img
 
 
+def recent(items, today, days):
+    """게시일(posted, 'YYYY-MM-DD')이 최근 days일 안인 항목만 남긴다. 날짜를 못 읽으면 남긴다."""
+    out = []
+    for i in items:
+        try:
+            if (today - date.fromisoformat(str(i.get("posted"))[:10])).days > days:
+                continue
+        except ValueError:
+            pass
+        out.append(i)
+    return out
+
+
+def not_past(notices, today):
+    """마감일(due, '12/4')이 오늘보다 앞선 알림은 뺀다. 연도는 오늘과 가까운 쪽으로 맞춘다."""
+    out = []
+    for n in notices:
+        m = re.search(r"(\d{1,2})\s*/\s*(\d{1,2})", n.get("due") or "")
+        if m:
+            try:
+                due = date(today.year, int(m.group(1)), int(m.group(2)))
+                if (due - today).days > 180:  # 1월에 본 '12/30'은 작년
+                    due = due.replace(year=due.year - 1)
+                elif (today - due).days > 180:  # 12월에 본 '1/5'는 내년
+                    due = due.replace(year=due.year + 1)
+                if due < today:
+                    continue
+            except ValueError:
+                pass
+        out.append(n)
+    return out
+
+
 def save(img, out):
     tmp = out + ".tmp.png"
     img.save(tmp, optimize=True)
@@ -207,7 +241,10 @@ class Crema(Base):
         save(render_kids("키즈노트", self.kidsnote(), self.args["font"]), out.replace(".png", "_kidsnote.png"))
 
     def kidsnote(self):
+        # 지난 내용은 보이지 않게: 게시일이 kidsnote_days(기본 7)일 넘은 항목은 빼고, 마감일이 지난 알림도 뺀다
+        today = datetime.now(TZ).date()
         items = self.get_state("sensor.kr_kidsnote_kit_unchecked_supply_requests", attribute="items") or []
+        items = recent(items, today, int(self.args.get("kidsnote_days", 7)))
         texts = [i.get("text") or "" for i in items[:10]]
         # OpenRouter 키가 있으면 무료 모델, 없으면 Gemini 키를 쓴다
         or_key = self.args.get("openrouter_key")
@@ -221,7 +258,7 @@ class Crema(Base):
             self.log(f"키즈노트 정리: {self._kids.get('by')} (문장 {len(texts)}개)")
             if self._kids.get("by") != "keyword" or not api_key or not texts:
                 self._kids_key = key
-        return self._kids
+        return dict(self._kids, notices=not_past(self._kids.get("notices") or [], today))
 
 
 if __name__ == "__main__":
