@@ -7,7 +7,8 @@ android {
         applicationId 'com.hee.cremaup'
         minSdk 19 // 크레마 사운드업: Android 4.4.4
         targetSdk 34
-        versionCode 1
+        // CI 빌드 번호로 올려서 앱이 새 버전을 알아보게 함
+        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger())
         versionName '1.0'
     }
     compileOptions {

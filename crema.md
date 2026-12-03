@@ -45,6 +45,12 @@ http://192.168.50.243/local/crema.png   ← 포트 80
   - 30분마다 세 장을 모두 받는다. 아직 그림이 없는 페이지는 "이 화면은 아직 준비 중이에요".
 - 모르는 키가 눌리면 상태줄에 "키 코드 N"을 띄움 → 크레마 옆 버튼 코드 확인용.
 
+### 조명 / 업데이트 (앱)
+- 홈 버튼(앱이 홈으로 지정돼 있을 때): 조명 켬 ↔ 끔, 켜면 1분 뒤 자동으로 꺼짐. 창 밝기(screenBrightness)로 제어 → 크레마 조명이 따라오는지 확인 필요.
+- 업데이트: GitHub Actions APK를 `\\192.168.50.243\config\www\crema-up.apk`에 올리면, 앱이 30분마다 확인해 상태줄에 "업데이트 있음" 표시.
+  길게 누르기 → "앱 업데이트" → 설치 화면에서 "설치" 한 번. 설치 화면이 안 열리면 크레마 "앱 설치" 메뉴에서 Download/crema-up.apk 선택.
+  versionCode = GitHub Actions 실행 번호.
+
 ### 키즈노트 (KR Kidsnote Kit 포크 `hee6635/kr_kidsnote_kit`: 영상·알림장 사진 안 받음, 공지 사진은 받음, 원·반 공지 모두 받음, 공지 40일 보관)
 - 보관함: `/homeassistant/.storage/kr_kidsnote_kit/archive` (공지 `centers/<원>/notices/`, 알림장 `children/<아이>/reports/`, 식단 `centers/<원>/menus/`)
 - `sensor.kr_kidsnote_kit_unchecked_supply_requests`의 items(최대 20, posted/source/text) + 월 소식지 일정 + 최근 공지·알림장 문장 → 일정 합치기(아래) → `crema_kidsnote.png`

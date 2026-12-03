@@ -8,6 +8,13 @@ import android.content.IntentFilter;
 import android.os.BatteryManager;
 import android.provider.Settings;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.net.Uri;
+import android.os.Environment;
+import android.widget.Toast;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -60,6 +67,13 @@ public class MainActivity extends Activity {
     final Bitmap[] pics = new Bitmap[PAGE_SUFFIX.length];
     int page = 0;
     float touchX;
+    static final long LIGHT_MS = 60 * 1000L;
+    boolean lightOn, visible;
+    int updateCode = -1; // 서버 APK의 versionCode
+
+    final Runnable lightOff = new Runnable() {
+        public void run() { setLight(false); }
+    };
 
     final Runnable backHome = new Runnable() {
         public void run() { showPage(0); }
@@ -135,8 +149,34 @@ public class MainActivity extends Activity {
         wifiLock = ((WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE))
                 .createWifiLock(WifiManager.WIFI_MODE_FULL, "crema-up");
         wifiLock.acquire();
+        setLight(false);
         handler.post(tick);
         handler.post(fetch);
+    }
+
+    @Override
+    protected void onResume() { super.onResume(); visible = true; }
+
+    @Override
+    protected void onStop() { visible = false; super.onStop(); }
+
+    // 홈 화면으로 지정돼 있으면 홈 버튼마다 여기로 온다. 다른 앱에서 돌아온 경우(visible=false)는 무시.
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (visible && intent.hasCategory(Intent.CATEGORY_HOME)) setLight(!lightOn);
+    }
+
+    // shortcut: 창 밝기로 조명을 켜고 끈다. 크레마 조명이 따라오지 않으면 제조사 방식으로 바꿔야 함
+    void setLight(boolean on) {
+        lightOn = on;
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.screenBrightness = on ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL
+                : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF;
+        getWindow().setAttributes(lp);
+        handler.removeCallbacks(lightOff);
+        if (on) handler.postDelayed(lightOff, LIGHT_MS);
+        if (status != null) status.setText(on ? "조명 켬 (1분 뒤 꺼짐)" : "조명 끔");
     }
 
     @Override
@@ -165,6 +205,75 @@ public class MainActivity extends Activity {
         return WifiManager.calculateSignalLevel(info.getRssi(), WIFI_WORD.length);
     }
 
+    int currentCode() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode; }
+        catch (Exception e) { return 0; }
+    }
+
+    String apkUrl() {
+        String u = prefs.getString("url", DEFAULT_URL);
+        return u.substring(0, u.lastIndexOf('/') + 1) + "crema-up.apk";
+    }
+
+    File apkFile() {
+        File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        dir.mkdirs();
+        return new File(dir, "crema-up.apk");
+    }
+
+    /** 서버 APK를 Download 폴더에 받고 그 versionCode를 돌려준다. 없거나 실패하면 -1. */
+    int downloadApk() {
+        HttpURLConnection c = null;
+        File f = apkFile(), tmp = new File(f.getPath() + ".part");
+        try {
+            c = (HttpURLConnection) new URL(apkUrl() + "?t=" + System.currentTimeMillis()).openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(30000);
+            c.setUseCaches(false);
+            if (c.getResponseCode() != 200) return -1;
+            InputStream in = c.getInputStream();
+            OutputStream out = new FileOutputStream(tmp);
+            try {
+                byte[] buf = new byte[16384];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            } finally { in.close(); out.close(); }
+            PackageInfo info = getPackageManager().getPackageArchiveInfo(tmp.getPath(), 0);
+            if (info == null || !getPackageName().equals(info.packageName)) return -1; // 깨졌거나 다른 앱
+            if (!tmp.renameTo(f)) return -1;
+            return info.versionCode;
+        } catch (Exception e) {
+            return -1;
+        } finally {
+            if (c != null) c.disconnect();
+            tmp.delete();
+        }
+    }
+
+    void installUpdate() {
+        Toast.makeText(this, "업데이트 확인 중…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            public void run() {
+                final int code = downloadApk();
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (code > 0) updateCode = code;
+                        if (code <= currentCode()) {
+                            Toast.makeText(MainActivity.this, code < 0 ? "서버에 APK가 없어요" : "최신 버전이에요", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW)
+                                    .setDataAndType(Uri.fromFile(apkFile()), "application/vnd.android.package-archive")
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                        } catch (Exception e) {
+                            Toast.makeText(MainActivity.this, "설치 화면을 못 열었어요. 크레마 '앱 설치'에서 Download의 crema-up.apk를 고르세요", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
     // 맨 아래 작은 글씨: "● ○ ○   배터리 85% 충전 중 · 와이파이 좋음 · 갱신 12:50"
     void showStatus() {
         StringBuilder s = new StringBuilder(dots()).append("   ");
@@ -172,6 +281,7 @@ public class MainActivity extends Activity {
         if (battery >= 0) s.append("배터리 ").append(battery).append('%').append(charging ? " 충전 중" : "");
         if (wifi != -2) s.append(s.length() > head ? " · " : "").append(wifi < 0 ? "와이파이 끊김" : "와이파이 " + WIFI_WORD[wifi]);
         if (fetchMsg.length() > 0) s.append(s.length() > head ? " · " : "").append(fetchMsg);
+        if (updateCode > currentCode()) s.append(" · 업데이트 있음 (길게 눌러 설치)");
         status.setText(s.toString());
     }
 
@@ -221,9 +331,11 @@ public class MainActivity extends Activity {
             }
         }
         final String err = error;
+        final int code = downloadApk(); // 30분마다 새 버전이 있는지 확인 (APK가 작아서 통째로 받아 비교)
         runOnUiThread(new Runnable() {
             public void run() {
                 loading = false;
+                updateCode = code;
                 String now = timeFmt.format(new Date());
                 for (int i = 0; i < got.length; i++) if (got[i] != null) pics[i] = got[i]; // 실패하면 이전 그림 유지
                 fetchMsg = err == null ? "갱신 " + now : "실패 " + now + " · " + err;
@@ -260,11 +372,12 @@ public class MainActivity extends Activity {
 
     void showMenu() {
         new AlertDialog.Builder(this)
-                .setItems(new String[]{"이미지 주소 바꾸기", "설정 열기", "홈 화면 다시 고르기 (크레마 기본 홈으로)"},
+                .setItems(new String[]{"이미지 주소 바꾸기", "설정 열기", "홈 화면 다시 고르기 (크레마 기본 홈으로)", "앱 업데이트"},
                         new DialogInterface.OnClickListener() {
                             public void onClick(DialogInterface d, int which) {
                                 if (which == 0) editUrl();
                                 else if (which == 1) startActivity(new Intent(Settings.ACTION_SETTINGS));
+                                else if (which == 3) installUpdate();
                                 else {
                                     // 기본 홈 지정을 풀고 홈 선택 창을 다시 띄움
                                     getPackageManager().clearPackagePreferredActivities(getPackageName());
