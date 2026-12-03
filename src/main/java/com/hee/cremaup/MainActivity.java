@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.BatteryManager;
 import android.provider.Settings;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
@@ -39,6 +41,8 @@ public class MainActivity extends Activity {
     final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.KOREA);
     final SimpleDateFormat dateFmt = new SimpleDateFormat("M월 d일 EEEE", Locale.KOREA);
     TextView clock, date, status;
+    String fetchMsg = "";
+    int battery = -1;
     ImageView image;
     SharedPreferences prefs;
     WifiManager.WifiLock wifiLock;
@@ -49,6 +53,10 @@ public class MainActivity extends Activity {
             Date now = new Date();
             clock.setText(timeFmt.format(now));
             date.setText(dateFmt.format(now));
+            // 배터리는 따로 리시버를 두지 않고 1분마다 마지막 방송값만 읽는다
+            Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            int pct = b == null ? -1 : b.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / Math.max(1, b.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
+            if (pct != battery) { battery = pct; showStatus(); }
             handler.postDelayed(this, 60000 - System.currentTimeMillis() % 60000);
         }
     };
@@ -115,6 +123,10 @@ public class MainActivity extends Activity {
         return t;
     }
 
+    void showStatus() {
+        status.setText((battery >= 0 ? "배터리 " + battery + "% · " : "") + fetchMsg);
+    }
+
     void download(String url) {
         Bitmap bmp = null;
         String error = null;
@@ -142,7 +154,8 @@ public class MainActivity extends Activity {
                 loading = false;
                 String now = timeFmt.format(new Date());
                 if (b != null) image.setImageBitmap(b); // 실패하면 이전 그림 유지
-                status.setText(err == null ? "갱신 " + now : "실패 " + now + " · " + err);
+                fetchMsg = err == null ? "갱신 " + now : "실패 " + now + " · " + err;
+                showStatus();
                 handler.removeCallbacks(fetch);
                 handler.postDelayed(fetch, err == null ? OK_INTERVAL_MS : RETRY_MS);
             }
