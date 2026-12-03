@@ -9,6 +9,10 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.14.3" }
+      - name: 고정 서명 키 풀기
+        env: { KS: "${{ secrets.CREMA_KEYSTORE }}" }
+        run: |
+          if [ -z "$KS" ]; then echo "::warning::CREMA_KEYSTORE 비밀값이 없어 임시 키로 서명합니다 (크레마에서 업데이트 설치 불가)"; else echo "$KS" | base64 -d > crema.keystore; fi
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:

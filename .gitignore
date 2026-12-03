@@ -2,3 +2,4 @@ build/
 .gradle/
 local.properties
 __pycache__/
+crema.keystore

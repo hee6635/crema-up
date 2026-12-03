@@ -11,6 +11,17 @@ android {
         versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger())
         versionName '1.0'
     }
+    // 빌드마다 서명이 바뀌면 크레마에서 업데이트가 막힌다. CI가 비밀값 CREMA_KEYSTORE를 이 파일로 풀어 둔다.
+    signingConfigs {
+        debug {
+            if (file('crema.keystore').exists()) {
+                storeFile file('crema.keystore')
+                storePassword 'android'
+                keyAlias 'crema'
+                keyPassword 'android'
+            }
+        }
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
