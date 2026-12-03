@@ -3,6 +3,8 @@ package com.hee.cremaup;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
+import android.content.Intent;
+import android.provider.Settings;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -82,10 +84,10 @@ public class MainActivity extends Activity {
         root.addView(image, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(status);
         root.setOnLongClickListener(new View.OnLongClickListener() {
-            public boolean onLongClick(View v) { editUrl(); return true; }
+            public boolean onLongClick(View v) { showMenu(); return true; }
         });
         image.setOnLongClickListener(new View.OnLongClickListener() {
-            public boolean onLongClick(View v) { editUrl(); return true; }
+            public boolean onLongClick(View v) { showMenu(); return true; }
         });
         setContentView(root);
 
@@ -145,6 +147,28 @@ public class MainActivity extends Activity {
                 handler.postDelayed(fetch, err == null ? OK_INTERVAL_MS : RETRY_MS);
             }
         });
+    }
+
+    // 홈 화면으로 쓰면 뒤로가기로 나갈 곳이 없으므로 무시. 나가기는 길게 눌러 메뉴에서.
+    @Override
+    public void onBackPressed() { }
+
+    void showMenu() {
+        new AlertDialog.Builder(this)
+                .setItems(new String[]{"이미지 주소 바꾸기", "설정 열기", "홈 화면 다시 고르기 (크레마 기본 홈으로)"},
+                        new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface d, int which) {
+                                if (which == 0) editUrl();
+                                else if (which == 1) startActivity(new Intent(Settings.ACTION_SETTINGS));
+                                else {
+                                    // 기본 홈 지정을 풀고 홈 선택 창을 다시 띄움
+                                    getPackageManager().clearPackagePreferredActivities(getPackageName());
+                                    startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                                }
+                            }
+                        })
+                .show();
     }
 
     void editUrl() {
