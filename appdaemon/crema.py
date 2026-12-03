@@ -1,7 +1,8 @@
 """크레마 사운드업 대시보드용 흑백 PNG를 만든다 (AppDaemon 앱).
 
 시계/날짜는 크레마 앱이 직접 그리므로 여기서는 그리지 않는다.
-그림 세 장: crema.png(날씨 + 유치원 한 줄), crema_kidsnote.png(유치원 알림), crema_menu.png(오늘·내일 식단).
+그림 네 장: crema.png(날씨 + 유치원 한 줄), crema_kidsnote.png(유치원 알림), crema_menu.png(오늘·내일 식단),
+crema_school.png(학교 급식·학사일정, 나이스. school 설정이 있을 때만).
 render*()는 HA와 무관한 순수 함수라 로컬에서 바로 시험할 수 있다 (맨 아래 __main__).
 """
 import glob
@@ -16,6 +17,7 @@ from zoneinfo import ZoneInfo
 from PIL import Image, ImageDraw, ImageFont
 
 import digest
+import neis
 import newsletter
 
 try:
@@ -277,6 +279,59 @@ def render_menu(days, font_path, now=None):
     return img
 
 
+def render_school(meals, items, font_path, now=None, foot=""):
+    """학교 페이지. 위: 급식 두 날 meals [{'title', 'dishes': [...], 'kcal', 'note'}],
+    아래: 학사일정 items (neis.upcoming() 결과). foot: 왼쪽 아래 작은 글씨(출처, 받은 날, 빠진 줄)."""
+    now = now or datetime.now(TZ)
+    today = now.date()
+    img = Image.new("L", (W, H), WHITE)
+    g = ImageDraw.Draw(img)
+    F = lambda s, b=False: font(font_path, s, b)
+    y = 6
+    for k, m in enumerate(meals[:2]):
+        if k:
+            g.rectangle([24, y, W - 24, y + 1], fill=GRAY)
+            y += 12
+        g.text((24, y), m["title"], font=F(36, True), fill=BLACK)
+        g.text((W - 24, y + 12), "학교 급식" + (f" · {m['kcal']}" if m.get("kcal") else ""), font=F(22), fill=GRAY, anchor="ra")
+        y += 54
+        if m.get("dishes"):
+            for part in pack(g, m["dishes"], F(30, True), W - 48)[:3]:
+                g.text((24, y), part, font=F(30, True), fill=BLACK)
+                y += 40
+        else:
+            g.text((24, y), m.get("note") or "급식 정보 없음", font=F(32, True), fill=BLACK if m.get("note") else GRAY)
+            y += 44
+        y += 8
+    g.rectangle([24, y, W - 24, y + 3], fill=BLACK)
+    y += 14
+    g.text((24, y), "학사일정", font=F(28, True), fill=DARK)
+    y += 44
+    X = 190  # 날짜 칸 너비
+    for it in items:
+        if y > H - 84:
+            break
+        start, end = it["day"], it.get("end")
+        if it.get("open"):  # 받은 범위 끝까지 이어져 끝나는 날을 모른다
+            label = "진행 중" if start < today else f"{md(start)}~"
+        elif end:
+            label = f"~{md(end)}" if start < today else f"{md(start)}~{md(end)}"
+        else:
+            label = day_label(start, today)
+        text = it["text"]
+        if it.get("off") and not it.get("holiday") and not re.search(r"휴업|방학|휴일|휴교", text):
+            text += " (휴업)"  # 개교기념일처럼 이름만으로는 쉬는 날인지 모르는 것
+        g.text((24, y + 2), label, font=F(28, True), fill=BLACK)
+        g.text((X, y), fit(g, text, F(30, True), W - X - 24), font=F(30, True), fill=BLACK)
+        y += 46
+    if not items:
+        g.text((24, y), "다가오는 학사일정 없음", font=F(30), fill=GRAY)
+    if foot:
+        g.text((24, H - 36), foot, font=F(22), fill=GRAY)
+    g.text((W - 24, H - 36), f"{now:%H:%M} 갱신", font=F(22), fill=GRAY, anchor="ra")
+    return img
+
+
 def teaser_text(items, now):
     """맨 아래 한 줄: 아침(10시 전)엔 오늘 것, 그 뒤엔 다음 등원일 것. 없으면 가장 가까운 일정."""
     today = now.date()
@@ -389,7 +444,7 @@ def write_json(path, data):
 
 class Crema(Base):
     def initialize(self):
-        self._nl_thread = self._merge_thread = None
+        self._nl_thread = self._merge_thread = self._school_thread = None
         # 지난번 합친 결과: 앱이 다시 시작돼도 글이 그대로면 LLM을 다시 부르지 않는다
         saved = newsletter.load_json(os.path.join(self.data_dir(), "merged.json")) or {}
         self._raw, self._merge_key = saved.get("items"), saved.get("key")
@@ -466,6 +521,13 @@ class Crema(Base):
         self._items = self.merged_items(today, issues)
         save(render_kids("유치원 알림", self._items, font_path, now), out.replace(".png", "_kidsnote.png"))
         save(render_menu(self.menus(today, issues), font_path, now), out.replace(".png", "_menu.png"))
+        if self.school_cfg():
+            try:
+                self.school_job(today)
+                meals, items, foot = self.school_view(today)
+                save(render_school(meals, items, font_path, now, foot), out.replace(".png", "_school.png"))
+            except Exception as e:  # 학교 페이지 문제로 다른 페이지가 멈추지 않게
+                self.log(f"학교 페이지 그리기 실패: {e}", level="WARNING")
         if teaser_text(self._items, now) != teaser:
             save(render(weather, font_path, now, teaser_text(self._items, now)), out)
 
@@ -656,6 +718,70 @@ class Crema(Base):
             out.append(entry)
         return out
 
+    # ---------- 학교 (나이스 급식·학사일정) ----------
+    def school_cfg(self):
+        """비밀 설정 crema_school: {"office": 시도교육청코드, "code": 학교코드, "grade": 학년, "school_year": 그 학년도}."""
+        cfg = self.args.get("school")
+        return cfg if isinstance(cfg, dict) and cfg.get("office") and cfg.get("code") else None
+
+    def school_path(self):
+        return os.path.join(self.data_dir(), "school.json")
+
+    def school_job(self, today):
+        """하루 한 번(실패하면 30분 뒤 다시, 인증키를 넣거나 빼면 바로) 나이스에서 받아 school.json에 둔다.
+        받는 동안 그리기를 막지 않도록 백그라운드에서 한다."""
+        cfg = self.school_cfg()
+        if not cfg or (self._school_thread and self._school_thread.is_alive()):
+            return
+        key = self.args.get("neis_key") or None
+        prev = newsletter.load_json(self.school_path()) or {}
+        if prev.get("date") == today.isoformat() and prev.get("keyed") == bool(key):
+            return
+
+        def work():
+            try:
+                data = neis.fetch(cfg, today, key)
+            except Exception as e:
+                self.log(f"나이스 급식·학사일정 받기 실패 (30분 뒤 다시): {e}", level="WARNING")
+                return
+            write_json(self.school_path(), data)
+            self.log(f"나이스: 급식 {len(data['meals'])}일, 학사일정 {len(data['events'])}줄"
+                     + (f", 인증키가 없어 {data['missing']}줄 못 받음" if data["missing"] else ""))
+            try:
+                self.run_in(self.update, 2)  # 받은 것으로 바로 다시 그린다
+            except Exception as e:
+                self.log(f"다시 그리기 예약 실패 (30분 뒤 갱신됨): {e}", level="WARNING")
+
+        self._school_thread = threading.Thread(target=work, daemon=True)
+        self._school_thread.start()
+
+    def school_view(self, today):
+        """(급식 두 날, 학사일정, 바닥 글씨). 받아 둔 school.json으로 만든다.
+        급식은 오늘(평일이면)과 다음 평일. 급식이 없는 날은 그날의 쉬는 일정(방학·휴업일·공휴일)을 쓴다."""
+        data = newsletter.load_json(self.school_path()) or {}
+        until = date.fromisoformat(data["until"]) if data.get("until") else None
+        items = neis.upcoming(data.get("events") or [], today, neis.grade_on(self.school_cfg() or {}, today), until=until)
+        days = [today] if today.weekday() < 5 else []
+        d = today
+        while len(days) < 2:
+            d = next_school_day(d)
+            days.append(d)
+        meals = []
+        for d in days:
+            m = (data.get("meals") or {}).get(d.isoformat()) or {}
+            why = next((i["text"] for i in items if i["off"] and i["day"] <= d <= (i["end"] or i["day"])), "")
+            meals.append({"title": menu_title(d, today), "dishes": m.get("dishes") or [], "kcal": m.get("kcal") or "",
+                          "note": why})
+        foot = "나이스"
+        got = data.get("date")
+        if not got:
+            foot += " · 아직 못 받음"
+        elif got != today.isoformat():
+            foot += f" · {md(date.fromisoformat(got))}에 받음"
+        if data.get("missing"):
+            foot += f" · 인증키가 없어 일정 {data['missing']}줄 빠짐"
+        return meals, items, foot
+
 
 if __name__ == "__main__":
     import sys
@@ -683,4 +809,19 @@ if __name__ == "__main__":
              "lunch": ["수수밥", "조갯살맑은국", "고등어조림", "브로콜리무침", "배추김치"], "afternoon": ["카스테라", "우유"]},
             {"title": "12/25 (금)", "label": "", "src": "식단표", "note": "성탄절", "morning": [], "lunch": [], "afternoon": []}]
     render_menu(menu, sys.argv[1], now).save(sys.argv[2].replace(".png", "_menu.png"))
+    assert neis.dishes("녹두찹쌀밥<br/>닭곰탕 (5.6.13)<br/>돈가스*양송이소스<br/>우유(흰)") == \
+        ["녹두찹쌀밥", "닭곰탕", "돈가스+양송이소스", "우유"]
+    events = [{"date": "2026-12-05", "name": "토요휴업일", "off": "휴업일", "grades": "123456"},
+              {"date": "2026-12-10", "name": "수련활동", "off": "해당없음", "grades": "6"},
+              {"date": "2026-12-25", "name": "성탄절", "off": "공휴일", "grades": "123456"},
+              {"date": "2026-12-30", "name": "방학식", "off": "해당없음", "grades": "123456"},
+              {"date": "2026-12-31", "name": "겨울방학", "off": "휴업일", "grades": "123456"},
+              {"date": "2027-01-04", "name": "겨울방학", "off": "휴업일", "grades": "123456"}]
+    upcoming = neis.upcoming(events, now.date(), grade=2)
+    assert [i["text"] for i in upcoming] == ["성탄절", "방학식", "겨울방학"] and upcoming[2]["end"] == date(2027, 1, 4)
+    assert not upcoming[2]["open"] and neis.upcoming(events, now.date(), 2, until=date(2027, 1, 4))[2]["open"]
+    school_meals = [{"title": "오늘 12/3 (목)", "kcal": "649kcal", "note": "",
+                     "dishes": ["녹두찹쌀밥", "닭곰탕", "연근조림", "숙주나물무침", "간장오리불고기", "가리비치즈구이", "배추김치", "우유"]},
+                    {"title": "12/25 (금)", "kcal": "", "note": "성탄절", "dishes": []}]
+    render_school(school_meals, upcoming, sys.argv[1], now, "나이스").save(sys.argv[2].replace(".png", "_school.png"))
     print("ok", sys.argv[2])

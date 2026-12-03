@@ -60,9 +60,10 @@ public class MainActivity extends Activity {
     SharedPreferences prefs;
     WifiManager.WifiLock wifiLock;
     boolean loading; // UI 스레드에서만 읽고 씀
-    // 0 메인, 1 유치원 알림(키즈노트+소식지), 2 오늘·내일 식단. 서버 파일: crema.png, crema_kidsnote.png, crema_menu.png
+    // 0 메인, 1 유치원 알림(키즈노트+소식지), 2 오늘·내일 식단, 3 학교(급식·학사일정, 나이스).
+    // 서버 파일: crema.png, crema_kidsnote.png, crema_menu.png, crema_school.png (못 받은 그림은 "준비 중"으로 보인다)
     // 오른쪽 버튼(오른쪽 1/3 탭)은 다음 페이지, 왼쪽 버튼(왼쪽 1/3 탭)은 이전 페이지. 3분 지나면 메인으로.
-    static final String[] PAGE_SUFFIX = {"", "_kidsnote", "_menu"};
+    static final String[] PAGE_SUFFIX = {"", "_kidsnote", "_menu", "_school"};
     static final long BACK_HOME_MS = 3 * 60 * 1000L;
     final Bitmap[] pics = new Bitmap[PAGE_SUFFIX.length];
     int page = 0;

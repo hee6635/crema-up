@@ -11,9 +11,9 @@
 
 ### 설계
 ```
-HA 센서 + 키즈노트 보관함(공지·알림장·식단·소식지 사진)
-  ↓ AppDaemon 애드온 (crema.py · digest.py · newsletter.py, Pillow, 30분마다)
-/config/www/crema.png, crema_kidsnote.png, crema_menu.png (758×740 흑백)
+HA 센서 + 키즈노트 보관함(공지·알림장·식단·소식지 사진) + 나이스 공개 API(학교 급식·학사일정)
+  ↓ AppDaemon 애드온 (crema.py · digest.py · newsletter.py · neis.py, Pillow, 30분마다)
+/config/www/crema.png, crema_kidsnote.png, crema_menu.png, crema_school.png (758×740 흑백)
   ↓ HA가 그대로 내보냄 (로그인 불필요)
 http://192.168.50.243/local/crema.png   ← 포트 80
   ↓
@@ -38,11 +38,11 @@ http://192.168.50.243/local/crema.png   ← 포트 80
     - 홈 화면 다시 고르기 (크레마 기본 홈으로 돌아가는 방법)
 - 크롬으로 대시보드를 캡처하는 방식(Kindle 화면보호기 애드온)은 쓰지 않는다. 메모리를 많이 쓰고 글씨가 흐리다.
 
-### 화면 전환 (앱, 2026-12-03 세 페이지로 바꿈)
-- 페이지: 메인(`crema.png`) → 유치원 알림(`crema_kidsnote.png`) → 식단(`crema_menu.png`) → 다시 메인.
+### 화면 전환 (앱, 2026-12-03 네 페이지)
+- 페이지: 메인(`crema.png`) → 유치원 알림(`crema_kidsnote.png`) → 식단(`crema_menu.png`) → 학교(`crema_school.png`) → 다시 메인.
   - 오른쪽 버튼(또는 화면 오른쪽 1/3 탭): 다음 페이지. 왼쪽 버튼(왼쪽 1/3 탭): 이전 페이지. 3분 지나면 메인으로 돌아간다.
-  - 상태줄 맨 앞에 페이지 점이 있다. 예: `○ ● ○   배터리 85% · 와이파이 좋음 · 갱신 12:50`
-  - 30분마다 세 장을 모두 받는다. 아직 그림이 없는 페이지는 "이 화면은 아직 준비 중이에요".
+  - 상태줄 맨 앞에 페이지 점이 있다. 예: `○ ● ○ ○   배터리 85% · 와이파이 좋음 · 갱신 12:50`
+  - 30분마다 네 장을 모두 받는다. 아직 그림이 없는 페이지는 "이 화면은 아직 준비 중이에요".
 - 모르는 키가 눌리면 상태줄에 "키 코드 N"을 띄움 → 크레마 옆 버튼 코드 확인용.
 
 ### 조명 / 업데이트 (앱)
@@ -119,6 +119,37 @@ http://192.168.50.243/local/crema.png   ← 포트 80
 - LLM이 일정·준비물 이름 글자를 바꿔 쓰면(담그기→담치기) 소식지에 적힌 이름으로 되돌린다.
 - 반마다 날짜가 다른 행사는 우리 반 날짜만 남기고 전체 안내는 뺀다. 반 이름은 지우고 보낸다.
 
+### 학교 급식·학사일정 (neis.py, 2026-12-03)
+학교 급식과 학사일정은 나이스 교육정보 개방 포털(https://open.neis.go.kr)의 공개 API로 받는다. 로그인도 LLM도 쓰지 않는다.
+- 유치원은 나이스에 없다(학교 정보에서 유치원 조회 0건). 그래서 유치원 식단은 지금처럼 키즈노트·소식지에서 읽는다.
+- API: `mealServiceDietInfo`(급식, 점심 `MMEAL_SC_CODE=2`), `SchoolSchedule`(학사일정). 학교는 `ATPT_OFCDC_SC_CODE`(시도교육청)와 `SD_SCHUL_CODE`(학교)로 정한다.
+- 인증키(`neis_key`)가 없으면 한 번에 5줄까지만 준다(`pSize`를 키워도 5줄).
+  - 급식: 오늘부터 열흘을 한 번에 받는다. 학교 가는 날 5일치라 충분하다.
+  - 학사일정: 토요일마다 '토요휴업일' 줄이 있어서 평일(월~금)만 한 주씩 6주를 나눠 받는다(하루 요청 7번).
+  - 한 주에 5줄이 넘으면(매일 적힌 '상담주간'에 다른 행사가 겹칠 때) 뒤가 빠진다. 그러면 로그 WARNING과 페이지 아래 "인증키가 없어 일정 N줄 빠짐"이 나온다.
+  - 무료 인증키를 `neis_key`에 넣으면 한 번에 다 받는다(요청 2번). 공개 코드(neispy, 학사일정 웹앱 등)도 키와 `pSize=1000`을 쓴다.
+- 하루 한 번 백그라운드 스레드에서 받아 `/homeassistant/crema/school.json`에 둔다. 실패하면 30분 뒤 다시 받고, 그동안은 받아 둔 것을 보여 준다.
+- 학사일정 정리(`neis.upcoming`):
+  - 토요휴업일과 주말 줄은 뺀다.
+  - 학년 표시(`ONE_GRADE_EVENT_YN`~`SIX_GRADE_EVENT_YN`)가 있으면 우리 학년 것만 남긴다. 학년은 3월마다 하나 오른다.
+  - 같은 이름이 며칠 이어지면(방학, 주간 행사) 한 줄로 묶는다. 받은 범위 끝까지 이어지는 기간은 끝나는 날을 모르므로 "1/7~"처럼 쓴다.
+  - `SBTR_DD_SC_NM`(수업공제일명)이 휴업일·공휴일이면 쉬는 날이다. 개교기념일처럼 이름만으로는 모르는 것에는 "(휴업)"을 붙인다.
+- 급식 이름에서는 괄호 속 알레르기 번호와 안내((자율) 등)를 뺀다. `돈가스*소스`는 `돈가스+소스`로 쓴다.
+- AppDaemon `secrets.yaml` (GitHub에 올리지 않음):
+  - `crema_school`: `{"office": 시도교육청코드, "code": 학교코드, "grade": 학년, "school_year": 그 학년의 학년도}`. 학교 이름·코드·학년은 저장소에 쓰지 않는다.
+  - `neis_key`: 나이스 인증키. 없으면 `""`.
+  - AppDaemon은 `secrets.yaml`을 시작할 때만 읽는다. 새 비밀값을 넣었으면 애드온을 다시 시작한 뒤에 `apps.yaml`에서 써야 한다. 그러지 않으면 "not found in secrets file"로 앱 설정 전체를 못 읽어 모든 앱이 멈춘다.
+
+### 하이클래스 알림장 (조사만, 2026-12-03. 대시보드에는 아직 안 넣음)
+학교 알림장은 하이클래스(www.hiclass.net)에만 있고 나이스에는 없다.
+- 소셜 로그인만 되는 웹앱이다. 웹은 `https://api.hiclass.net`을 `Authorization: Bearer <idToken>`으로 부른다. 읽기만 시험했다.
+  - 반 목록 `POST /clazzSubscribeViews/!q?userId=<uuid>&masking=status&size=1000`, 게시판 `GET /clazzes/<classId>/board`(알림장은 `postType=NOTE`), 글 `GET /v2/clazzes/<classId>/post?...&postType=NOTE...`. 학부모 계정으로 모두 200이다.
+- 로그인은 집 Win VM의 전용 크롬 프로필에 남는다. localStorage에 idToken(48시간)과 refreshToken(7일, 쓸 때마다 새로 받음)이 있다.
+  - 웹앱과 같은 방식으로 `POST https://oauth2client.hiclass.net/oauth/token`(Bearer refreshToken)을 부르면 새 idToken과 refreshToken을 받는다.
+  - Win VM 예약 작업이 매일 06:10에 그 프로필로 화면 없는 크롬을 열고, idToken이 24시간 안 남았으면 갱신한다. 결과는 HA `sensor.hiclass_login`(ok / needs_login / error)에 남는다.
+  - VM이 7일 넘게 꺼져 있었으면 다시 로그인해야 한다.
+- 토큰과 쿠키는 크롬 프로필 밖으로 꺼내지 않는다(화면·파일·로그 어디에도). 스크립트는 이 저장소가 아니라 집 PC(`homelab\scripts\hiclass-*.ps1`)에 있다.
+
 ### PNG 내용 (crema.py)
 `crema.png` (메인). 위에서부터 순서대로 그린다.
 1. 현재 기온(크게), 날씨 상태, 체감온도, 습도·바람·강수
@@ -133,6 +164,10 @@ http://192.168.50.243/local/crema.png   ← 포트 80
 `crema_menu.png` (식단): 오늘(평일이면)과 다음 등원일. 오전·점심·오후.
 - 키즈노트에 그날 식단이 올라오면(보통 12~13시) 그것을 쓴다(오른쪽 위 "키즈노트"). 그 전에는 소식지 식단표("식단표").
 - 방학·휴일처럼 식단이 없는 날은 그 사유를 크게 쓴다.
+
+`crema_school.png` (학교, `school` 설정이 있을 때만): 위에 오늘(평일이면)과 다음 평일 급식(오른쪽 위 "학교 급식 · kcal"), 아래에 앞으로 35일 학사일정.
+- 급식이 없는 날은 그날의 쉬는 일정(방학·휴업일·공휴일)을 크게 쓴다.
+- 맨 아래 왼쪽: "나이스". 받은 날이 오늘이 아니면 "M/D에 받음", 키가 없어 빠진 줄이 있으면 그 수를 붙인다.
 
 글씨는 굵게, 흑백 위주로 쓰고 회색은 2단계까지만 쓴다.
 
@@ -151,7 +186,7 @@ http://192.168.50.243/local/crema.png   ← 포트 80
    - 설정 폴더는 `/addon_configs/a0d7b954_appdaemon`이다. Samba 공유 `addon_configs`로 연다.
    - `appdaemon.yaml`의 위치와 시간대를 집으로 맞췄다(Asia/Seoul).
 2. 폰트 `NotoSansKR.ttf`(google/fonts의 가변 폰트, OFL)를 `\\192.168.50.243\config\fonts\`에 넣었다.
-3. `crema.py`, `digest.py`, `newsletter.py`를 AppDaemon `apps/`에 넣고, `apps.yaml` 내용을 그 폴더의 `apps.yaml`에 추가했다.
+3. `crema.py`, `digest.py`, `newsletter.py`, `neis.py`를 AppDaemon `apps/`에 넣고, `apps.yaml` 내용을 그 폴더의 `apps.yaml`에 추가했다.
    - 경로는 `/homeassistant/...` 그대로 맞다. 애드온이 HA 설정 폴더를 `/homeassistant`로 연결한다.
 4. **AppDaemon 4.5 주의**: `run_every(cb, "now", interval)`은 첫 실행이 now+interval이다(즉 30분 뒤).
    - 4.5 문서: "now"면 첫 실행이 now + interval이고, "immediate"면 바로 실행된다.
