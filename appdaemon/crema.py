@@ -1,0 +1,174 @@
+"""크레마 사운드업 대시보드용 흑백 PNG를 만든다 (AppDaemon 앱).
+
+시계/날짜는 크레마 앱이 직접 그리므로 여기서는 그리지 않는다.
+render()는 HA와 무관한 순수 함수라 로컬에서 바로 시험할 수 있다 (맨 아래 __main__).
+"""
+import os
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from PIL import Image, ImageDraw, ImageFont
+
+try:
+    import hassapi as hass
+    Base = hass.Hass
+except ImportError:  # 로컬 시험용
+    Base = object
+
+TZ = ZoneInfo("Asia/Seoul")
+W, H = 758, 740  # 크레마 앱의 시계 아래 남는 영역. 앱이 FIT_CENTER로 맞추므로 대략이면 된다.
+BLACK, DARK, GRAY, WHITE = 0, 80, 150, 255
+
+COND = {
+    "sunny": "맑음", "clear-night": "맑음", "partlycloudy": "구름많음", "cloudy": "흐림",
+    "rainy": "비", "pouring": "강한 비", "snowy": "눈", "snowy-rainy": "비/눈",
+    "fog": "안개", "hail": "우박", "lightning": "번개", "lightning-rainy": "뇌우",
+    "windy": "바람", "windy-variant": "바람", "exceptional": "특이",
+}
+AIR = {"good": "좋음", "fair": "보통", "poor": "나쁨", "very_poor": "매우나쁨"}
+DAYS = "월화수목금토일"
+
+
+def font(path, size, bold=False):
+    f = ImageFont.truetype(path, size)
+    try:  # 가변 폰트(Noto Sans KR[wght])면 굵기 지정, 일반 폰트면 그대로
+        f.set_variation_by_axes([700 if bold else 400])
+    except OSError:
+        pass
+    return f
+
+
+def num(v, digits=0):
+    try:
+        return f"{float(v):.{digits}f}"
+    except (TypeError, ValueError):
+        return "-"
+
+
+def local(iso):
+    try:
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).astimezone(TZ)
+    except ValueError:
+        return None
+
+
+def render(d, font_path, now=None):
+    """d: 상태값 dict (collect() 참고). 흑백 Image를 돌려준다."""
+    now = now or datetime.now(TZ)
+    img = Image.new("L", (W, H), WHITE)
+    g = ImageDraw.Draw(img)
+    F = lambda s, b=False: font(font_path, s, b)
+
+    def line(y):
+        g.rectangle([24, y, W - 24, y + 2], fill=BLACK)
+
+    # 1) 현재 날씨
+    y = 10
+    g.text((24, y), f"{num(d.get('temp'), 1)}°", font=F(110, True), fill=BLACK)
+    cond = COND.get(d.get("condition"), d.get("condition") or "-")
+    rain = d.get("rain_1h")
+    g.text((420, y + 20), cond, font=F(48, True), fill=BLACK)
+    g.text((420, y + 85), f"체감 {num(d.get('feels'), 1)}°", font=F(30), fill=DARK)
+    sub = f"습도 {num(d.get('humidity'))}%  바람 {num(d.get('wind'))}km/h"
+    if rain not in (None, "", "0", "0.0", "unknown", "unavailable"):
+        sub += f"  강수 {rain}mm"
+    g.text((24, y + 150), sub, font=F(28), fill=DARK)
+    y += 200
+    line(y)
+
+    # 2) 미세먼지 + 실내
+    y += 14
+    g.text((24, y), f"미세먼지 {AIR.get(d.get('air'), '-')}", font=F(36, True), fill=BLACK)
+    g.text((24, y + 48), f"PM10 {num(d.get('pm10'))} · PM2.5 {num(d.get('pm25'))}", font=F(26), fill=DARK)
+    g.text((420, y), "실내", font=F(36, True), fill=BLACK)
+    g.text((420, y + 48), f"{num(d.get('in_temp'), 1)}° · {num(d.get('in_hum'))}%", font=F(26), fill=DARK)
+    y += 100
+    line(y)
+
+    # 3) 시간별 예보: 앞으로 3시간 간격 6칸
+    y += 12
+    hourly = [h for h in (d.get("hourly") or []) if (local(h.get("datetime")) or now) >= now.replace(minute=0, second=0, microsecond=0)]
+    cols = hourly[0:18:3][:6]
+    cw = (W - 48) / 6
+    for i, h in enumerate(cols):
+        x = 24 + i * cw + cw / 2
+        t = local(h.get("datetime"))
+        for text, size, bold, dy, fill in (
+            (f"{t.hour}시" if t else "-", 24, False, 0, DARK),
+            (COND.get(h.get("condition"), "-"), 24, True, 34, BLACK),
+            (f"{num(h.get('temperature'))}°", 34, True, 68, BLACK),
+            (f"{num(h.get('precipitation_probability'))}%", 22, False, 112, GRAY),
+        ):
+            g.text((x, y + dy), text, font=F(size, bold), fill=fill, anchor="mt")
+    y += 150
+    line(y)
+
+    # 4) 일별 예보: 오늘 포함 4일
+    y += 12
+    for day in (d.get("daily") or [])[:4]:
+        t = local(day.get("datetime"))
+        name = "오늘" if t and t.date() == now.date() else (DAYS[t.weekday()] if t else "-")
+        g.text((40, y), name, font=F(30, True), fill=BLACK)
+        g.text((150, y), COND.get(day.get("condition"), "-"), font=F(30), fill=BLACK)
+        g.text((430, y), f"{num(day.get('templow'))}° / {num(day.get('temperature'))}°", font=F(30, True), fill=BLACK)
+        g.text((W - 40, y), f"{num(day.get('precipitation_probability'))}%", font=F(26), fill=GRAY, anchor="ra")
+        y += 48
+
+    # 5) 바닥: 해 + 갱신 시각
+    rise, sset = local(d.get("sunrise")), local(d.get("sunset"))
+    foot = f"일출 {rise:%H:%M}  일몰 {sset:%H:%M}" if rise and sset else ""
+    g.text((24, H - 36), foot, font=F(22), fill=GRAY)
+    g.text((W - 24, H - 36), f"{now:%H:%M} 갱신", font=F(22), fill=GRAY, anchor="ra")
+    return img
+
+
+class Crema(Base):
+    def initialize(self):
+        self.run_every(self.update, "now", int(self.args.get("interval", 1800)))
+
+    def collect(self):
+        s = lambda e, a=None: self.get_state(e, attribute=a)
+        return {
+            "temp": s("sensor.kma_temperature"),
+            "feels": s("sensor.kma_apparent_temperature"),
+            "humidity": s("sensor.kma_humidity"),
+            "wind": s("sensor.kma_wind_speed"),
+            "rain_1h": s("sensor.kma_rain_1h"),
+            "condition": s("weather.pohang_hyoja"),
+            "pm10": s("sensor.airkorea_pm10"),
+            "pm25": s("sensor.airkorea_pm2_5"),
+            "air": s("sensor.outdoor_weather_air_quality"),
+            "in_temp": s("sensor.lcd_th_sensor_ondo"),
+            "in_hum": s("sensor.lcd_th_sensor_seubdo"),
+            "hourly": s("sensor.kma_forecast", "hourly"),
+            "daily": s("sensor.kma_forecast", "daily"),
+            "sunrise": s("sensor.sun_next_rising"),
+            "sunset": s("sensor.sun_next_setting"),
+        }
+
+    def update(self, kwargs):
+        out = self.args["output"]
+        img = render(self.collect(), self.args["font"])
+        tmp = out + ".tmp.png"
+        img.save(tmp, optimize=True)
+        os.replace(tmp, out)  # 크레마가 반쯤 쓰인 파일을 받지 않도록 한 번에 교체
+
+
+if __name__ == "__main__":
+    import sys
+    now = datetime(2026, 12, 3, 9, 40, tzinfo=TZ)
+    fake = {
+        "temp": "3.2", "feels": "0.4", "humidity": "55", "wind": "11", "rain_1h": "0",
+        "condition": "partlycloudy", "pm10": "38", "pm25": "21", "air": "fair",
+        "in_temp": "21.4", "in_hum": "43",
+        "hourly": [{"datetime": f"2026-12-03T{h:02d}:00:00+09:00", "condition": "cloudy" if h % 2 else "sunny",
+                    "temperature": h % 9, "precipitation_probability": h * 2} for h in range(9, 24)],
+        "daily": [{"datetime": f"2026-12-0{d}T00:00:00+09:00", "condition": "rainy", "temperature": 8 + d,
+                   "templow": d - 3, "precipitation_probability": 60} for d in range(3, 8)],
+        "sunrise": "2026-12-03T22:21:00+00:00", "sunset": "2026-12-03T08:12:00+00:00",
+    }
+    im = render(fake, sys.argv[1], now)
+    assert im.size == (W, H) and im.mode == "L"
+    assert render({}, sys.argv[1], now).size == (W, H)  # 센서가 전부 없어도 죽지 않아야 함
+    im.save(sys.argv[2])
+    print("ok", sys.argv[2])

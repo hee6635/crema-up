@@ -31,7 +31,7 @@ import java.util.Locale;
 
 /** 위: 크레마 자체 시계(1분마다 글자만 갱신). 아래: 홈서버가 만든 PNG(30분마다). */
 public class MainActivity extends Activity {
-    static final String DEFAULT_URL = "http://192.168.50.243:8123/local/crema.png";
+    static final String DEFAULT_URL = "http://192.168.50.243/local/crema.png";
     static final long OK_INTERVAL_MS = 30 * 60 * 1000L;
     static final long RETRY_MS = 60 * 1000L; // 부팅 직후 Wi-Fi가 아직 안 붙었을 때 대비
 

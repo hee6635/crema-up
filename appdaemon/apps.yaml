@@ -1,0 +1,8 @@
+# AppDaemon 애드온의 apps/apps.yaml 에 추가
+# 애드온 구성(Configuration) → python_packages 에 Pillow, tzdata 추가 필요
+crema:
+  module: crema
+  class: Crema
+  output: /homeassistant/www/crema.png   # → http://192.168.50.243/local/crema.png
+  font: /homeassistant/fonts/NotoSansKR.ttf
+  interval: 1800
