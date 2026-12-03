@@ -63,8 +63,9 @@ def gemini(lines, source, api_key, model=MODEL):
     return json.loads(out["candidates"][0]["content"]["parts"][0]["text"])
 
 
-def digest(texts, names, api_key=None, source="알림장"):
-    lines = [mask(s, names) for t in texts for s in pick(t)]
+def digest(texts, names, api_key=None, source="알림장", filter_lines=True):
+    """filter_lines=False: 이미 준비물로 뽑힌 문장(키즈노트 키트 센서)이라 키워드 거르기를 건너뜀."""
+    lines = [mask(s, names) for t in texts for s in (pick(t) if filter_lines else sentences(t))]
     lines = list(dict.fromkeys(lines))  # 순서 유지 중복 제거
     if not lines:
         return {"supplies": [], "notices": [], "by": "keyword"}

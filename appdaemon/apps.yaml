@@ -6,3 +6,6 @@ crema:
   output: /homeassistant/www/crema.png   # → http://192.168.50.243/local/crema.png
   font: /homeassistant/fonts/NotoSansKR.ttf
   interval: 1800
+  # 키즈노트 요약 (KR Kidsnote Kit 포크의 준비물 센서를 읽음). 둘 다 없으면 키워드만으로 정리.
+  names: !secret crema_names        # 예: {"박민준": "아이", "민준": "아이", "김선영": "선생님"}
+  gemini_key: !secret gemini_api_key

@@ -15,6 +15,8 @@ import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -47,6 +49,16 @@ public class MainActivity extends Activity {
     SharedPreferences prefs;
     WifiManager.WifiLock wifiLock;
     boolean loading; // UI 스레드에서만 읽고 씀
+    // 0 메인, 1 키즈노트(왼쪽 버튼), 2 하이클래스(오른쪽 버튼). 서버 파일: crema.png, crema_kidsnote.png, crema_hiclass.png
+    static final String[] PAGE_SUFFIX = {"", "_kidsnote", "_hiclass"};
+    static final long BACK_HOME_MS = 3 * 60 * 1000L;
+    final Bitmap[] pics = new Bitmap[3];
+    int page = 0;
+    float touchX;
+
+    final Runnable backHome = new Runnable() {
+        public void run() { showPage(0); }
+    };
 
     final Runnable tick = new Runnable() {
         public void run() {
@@ -97,6 +109,20 @@ public class MainActivity extends Activity {
         image.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View v) { showMenu(); return true; }
         });
+        // 물리 버튼이 안 먹을 때를 대비해 화면 왼쪽/오른쪽 1/3 탭도 같은 동작
+        image.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent e) {
+                if (e.getAction() == MotionEvent.ACTION_DOWN) touchX = e.getX();
+                return false;
+            }
+        });
+        image.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                float w = v.getWidth();
+                if (touchX < w / 3) toggle(1);
+                else if (touchX > w * 2 / 3) toggle(2);
+            }
+        });
         setContentView(root);
 
         wifiLock = ((WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE))
@@ -127,9 +153,59 @@ public class MainActivity extends Activity {
         status.setText((battery >= 0 ? "배터리 " + battery + "% · " : "") + fetchMsg);
     }
 
+    void toggle(int p) {
+        showPage(page == p ? 0 : p);
+    }
+
+    void showPage(int p) {
+        page = p;
+        image.setImageBitmap(pics[p]);
+        handler.removeCallbacks(backHome);
+        if (p != 0) handler.postDelayed(backHome, BACK_HOME_MS);
+        if (p != 0 && pics[p] == null) status.setText("이 화면은 아직 준비 중이에요");
+        else showStatus();
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_PAGE_UP: case KeyEvent.KEYCODE_DPAD_LEFT: case KeyEvent.KEYCODE_DPAD_UP:
+                toggle(1); return true;
+            case KeyEvent.KEYCODE_PAGE_DOWN: case KeyEvent.KEYCODE_DPAD_RIGHT: case KeyEvent.KEYCODE_DPAD_DOWN:
+                toggle(2); return true;
+            default:
+                // 크레마 옆 버튼이 어떤 코드로 오는지 모르므로 화면에 띄워 확인
+                status.setText("키 코드 " + keyCode + " (" + KeyEvent.keyCodeToString(keyCode) + ")");
+                return super.onKeyDown(keyCode, event);
+        }
+    }
+
     void download(String url) {
-        Bitmap bmp = null;
+        final Bitmap[] got = new Bitmap[PAGE_SUFFIX.length];
         String error = null;
+        for (int i = 0; i < PAGE_SUFFIX.length; i++) {
+            try {
+                got[i] = fetchBitmap(url.replace(".png", PAGE_SUFFIX[i] + ".png"));
+            } catch (Exception e) {
+                if (i == 0) error = e.getClass().getSimpleName() + ": " + e.getMessage(); // 상태줄은 메인 그림 기준
+            }
+        }
+        final String err = error;
+        runOnUiThread(new Runnable() {
+            public void run() {
+                loading = false;
+                String now = timeFmt.format(new Date());
+                for (int i = 0; i < got.length; i++) if (got[i] != null) pics[i] = got[i]; // 실패하면 이전 그림 유지
+                fetchMsg = err == null ? "갱신 " + now : "실패 " + now + " · " + err;
+                showPage(page);
+                handler.removeCallbacks(fetch);
+                handler.postDelayed(fetch, err == null ? OK_INTERVAL_MS : RETRY_MS);
+            }
+        });
+    }
+
+    Bitmap fetchBitmap(String url) throws IOException {
+        Bitmap bmp;
         HttpURLConnection c = null;
         try {
             // 캐시된 예전 그림을 받지 않도록 매번 다른 주소로 요청
@@ -142,24 +218,10 @@ public class MainActivity extends Activity {
             InputStream in = c.getInputStream();
             try { bmp = BitmapFactory.decodeStream(in); } finally { in.close(); }
             if (bmp == null) throw new IOException("이미지가 아님");
-        } catch (Exception e) {
-            error = e.getClass().getSimpleName() + ": " + e.getMessage();
+            return bmp;
         } finally {
             if (c != null) c.disconnect();
         }
-        final Bitmap b = bmp;
-        final String err = error;
-        runOnUiThread(new Runnable() {
-            public void run() {
-                loading = false;
-                String now = timeFmt.format(new Date());
-                if (b != null) image.setImageBitmap(b); // 실패하면 이전 그림 유지
-                fetchMsg = err == null ? "갱신 " + now : "실패 " + now + " · " + err;
-                showStatus();
-                handler.removeCallbacks(fetch);
-                handler.postDelayed(fetch, err == null ? OK_INTERVAL_MS : RETRY_MS);
-            }
-        });
     }
 
     // 홈 화면으로 쓰면 뒤로가기로 나갈 곳이 없으므로 무시. 나가기는 길게 눌러 메뉴에서.

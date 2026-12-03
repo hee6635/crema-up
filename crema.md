@@ -37,6 +37,16 @@ http://192.168.50.243/local/crema.png   ← 포트 80
     - 홈 화면 다시 고르기 (크레마 기본 홈으로 돌아가는 방법)
 - 크롬으로 대시보드를 캡처하는 방식(Kindle 화면보호기 애드온)은 쓰지 않는다. 메모리를 많이 쓰고 글씨가 흐리다.
 
+### 화면 전환 (앱)
+- 왼쪽 버튼(또는 화면 왼쪽 1/3 탭): 키즈노트 ↔ 메인. 오른쪽 버튼(오른쪽 1/3 탭): 하이클래스 ↔ 메인. 3분 지나면 메인으로 복귀.
+- 서버 파일: `crema.png`(메인), `crema_kidsnote.png`, `crema_hiclass.png`(아직 없음). 30분마다 세 장 모두 받음.
+- 모르는 키가 눌리면 상태줄에 "키 코드 N"을 띄움 → 크레마 옆 버튼 코드 확인용.
+
+### 키즈노트 (KR Kidsnote Kit 포크 `hee6635/kr_kidsnote_kit`: 사진·영상 안 받음, 공지 40일 보관)
+- `sensor.kr_kidsnote_kit_unchecked_supply_requests`의 items(최대 20, posted/source/text) → `digest.py`로 이름 가리기 + Gemini 정리 → `crema_kidsnote.png`
+- 내용이 바뀔 때만 Gemini 호출. AppDaemon `secrets.yaml`에 `crema_names`(이름→가림말 dict), `gemini_api_key`.
+- `calendar.kr_kidsnote_kit_daycare_schedule`는 아직 미사용.
+
 ### PNG 내용 (crema.py)
 위에서부터 순서대로 그린다.
 1. 현재 기온(크게), 날씨 상태, 체감온도, 습도·바람·강수

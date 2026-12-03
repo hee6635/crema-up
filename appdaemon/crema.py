@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw, ImageFont
 
+import digest
+
 try:
     import hassapi as hass
     Base = hass.Hass
@@ -122,6 +124,58 @@ def render(d, font_path, now=None):
     return img
 
 
+def wrap(g, text, f, width):
+    """글자 단위 줄바꿈 (한글은 띄어쓰기가 적어 단어 단위로는 넘친다)."""
+    lines, cur = [], ""
+    for ch in text:
+        if g.textlength(cur + ch, font=f) > width:
+            lines.append(cur)
+            cur = ch.lstrip()
+        else:
+            cur += ch
+    return lines + [cur] if cur else lines
+
+
+def render_kids(title, d, font_path, now=None):
+    """d: digest() 결과 + 'error'(선택). 준비물 목록과 공지 목록을 그린다."""
+    now = now or datetime.now(TZ)
+    img = Image.new("L", (W, H), WHITE)
+    g = ImageDraw.Draw(img)
+    F = lambda s, b=False: font(font_path, s, b)
+    g.text((24, 12), title, font=F(44, True), fill=BLACK)
+    g.rectangle([24, 76, W - 24, 79], fill=BLACK)
+    y = 94
+    if d.get("error"):
+        g.text((24, y), d["error"], font=F(30, True), fill=BLACK)
+        y += 50
+    sections = (("준비물", [s for s in d.get("supplies") or []]),
+                ("알림", [(n.get("text", "") + (f"  ~{n['due']}" if n.get("due") else "")) for n in d.get("notices") or []]))
+    for head, rows in sections:
+        if not rows:
+            continue
+        g.text((24, y), head, font=F(30, True), fill=DARK)
+        y += 44
+        for row in rows:
+            for i, part in enumerate(wrap(g, row, F(32, True), W - 90)):
+                if y > H - 70:
+                    break
+                g.text((24, y), "□" if i == 0 else " ", font=F(32), fill=BLACK)
+                g.text((66, y), part, font=F(32, True), fill=BLACK)
+                y += 44
+            y += 6
+        y += 14
+    if y == 94:
+        g.text((24, y), "새 준비물·알림 없음", font=F(32), fill=GRAY)
+    g.text((W - 24, H - 36), f"{now:%H:%M} 갱신", font=F(22), fill=GRAY, anchor="ra")
+    return img
+
+
+def save(img, out):
+    tmp = out + ".tmp.png"
+    img.save(tmp, optimize=True)
+    os.replace(tmp, out)  # 크레마가 반쯤 쓰인 파일을 받지 않도록 한 번에 교체
+
+
 class Crema(Base):
     def initialize(self):
         self.run_every(self.update, "now", int(self.args.get("interval", 1800)))
@@ -148,10 +202,18 @@ class Crema(Base):
 
     def update(self, kwargs):
         out = self.args["output"]
-        img = render(self.collect(), self.args["font"])
-        tmp = out + ".tmp.png"
-        img.save(tmp, optimize=True)
-        os.replace(tmp, out)  # 크레마가 반쯤 쓰인 파일을 받지 않도록 한 번에 교체
+        save(render(self.collect(), self.args["font"]), out)
+        save(render_kids("키즈노트", self.kidsnote(), self.args["font"]), out.replace(".png", "_kidsnote.png"))
+
+    def kidsnote(self):
+        items = self.get_state("sensor.kr_kidsnote_kit_unchecked_supply_requests", attribute="items") or []
+        texts = [i.get("text") or "" for i in items[:10]]
+        # 같은 내용이면 Gemini를 다시 부르지 않는다 (30분마다 호출 방지)
+        key = "\n".join(texts)
+        if key != getattr(self, "_kids_key", None):
+            self._kids = digest.digest(texts, self.args.get("names") or {}, self.args.get("gemini_key"), "키즈노트", filter_lines=False)
+            self._kids_key = key
+        return self._kids
 
 
 if __name__ == "__main__":
@@ -171,4 +233,11 @@ if __name__ == "__main__":
     assert im.size == (W, H) and im.mode == "L"
     assert render({}, sys.argv[1], now).size == (W, H)  # 센서가 전부 없어도 죽지 않아야 함
     im.save(sys.argv[2])
+    kids = {"supplies": ["여벌옷 1벌", "실내화 (세탁 후)", "양치컵"],
+            "notices": [{"text": "현장체험학습 신청서 제출", "due": "12/4"},
+                        {"text": "다음 주 월요일 재롱잔치 리허설이 있어 하원 시간이 30분 늦어집니다", "due": ""}]}
+    k = render_kids("키즈노트", kids, sys.argv[1], now)
+    assert k.size == (W, H)
+    assert render_kids("키즈노트", {}, sys.argv[1], now).size == (W, H)
+    k.save(sys.argv[2].replace(".png", "_kidsnote.png"))
     print("ok", sys.argv[2])
