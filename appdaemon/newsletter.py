@@ -444,6 +444,17 @@ def for_kid(event, age, class_name):
     return not class_name  # 다른 반들만 적혀 있다
 
 
+def class_names(archive):
+    """키즈노트 반 공지(meta.json의 cls·class_name)에 적힌 반 이름들, 최근 공지 것부터.
+    새 학년에 반이 바뀌면 새 반의 공지가 들어오면서 새 이름이 맨 앞에 온다."""
+    found = []
+    for path in glob.glob(os.path.join(archive, "centers", "*", "notices", "*", "meta.json")):
+        m = load_json(path)
+        if isinstance(m, dict) and m.get("cls") and str(m.get("class_name") or "").strip():
+            found.append((str(m.get("created") or ""), str(m["class_name"]).strip()))
+    return list(dict.fromkeys(n for _, n in sorted(found, reverse=True)))
+
+
 def read_parts(meta, folder, year, month, skip=(), log=print):
     """보낼 부분들을 차례로 만든다: (key, content, expect). 식단표는 주마다 'week0'…, 가정통신문은 'letters' 한 번.
     skip에 든 부분은 사진을 자르지도 않는다."""

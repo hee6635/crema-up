@@ -323,6 +323,19 @@ def by_class(e):
     return bool(e.get("for")) and not newsletter.ages_in(e["for"])
 
 
+def class_tokens(issues):
+    """소식지 일정의 대상 반 이름들. '가·나·다', '가반, 나반' → {'가', '나', '다'} ('7세' 같은 나이는 뺀다)."""
+    out = set()
+    for res in issues:
+        for e in res.get("events") or []:
+            if by_class(e):
+                for w in re.split(r"[·,、/\s]+", str(e["for"])):
+                    w = w[:-1] if w.endswith("반") and len(w) > 2 else w
+                    if len(w) >= 2:
+                        out.add(w)
+    return out
+
+
 def strip_classes(text, who):
     """'가면무도회 (가반·나반)' → '가면무도회'. who: '가·나·다'처럼 적힌 반 이름들."""
     out = text
@@ -393,12 +406,29 @@ class Crema(Base):
         os.makedirs(d, exist_ok=True)
         return d
 
-    def class_name(self):
-        """names에서 '[반]'으로 가리는 이름('○○반')에서 '반'을 뗀 것. 소식지의 반 목록과 맞춰 볼 때만 쓴다."""
-        for k, v in (self.args.get("names") or {}).items():
-            if v == "[반]":
-                return k[:-1] if k.endswith("반") else k
-        return None
+    def names(self):
+        """가릴 이름: 설정(names)의 이름 + 키즈노트 반 공지에 적힌 반 이름.
+        반 이름은 키즈노트에서 읽으므로 새 학년에 반이 바뀌어도 설정을 고치지 않아도 가려진다."""
+        out = dict(self.args.get("names") or {})
+        for n in newsletter.class_names(self.archive()):
+            for k in (n, n if n.endswith("반") else n + "반"):
+                out.setdefault(k, "[반]")
+        return out
+
+    def class_name(self, issues=()):
+        """우리 반 이름('반'은 뗀 것). 소식지의 반 목록과 맞춰 보고, '반' 없이 쓴 우리 반 이름을 가릴 때 쓴다.
+        키즈노트 반 이름(예: '가나다라')에 들어 있는 소식지 반 이름(예: '나다')을 고른다.
+        소식지에 반 목록이 없으면 설정에서 '[반]'으로 가리는 이름을 쓰되, 키즈노트 반 이름과 안 맞으면(새 학년에
+        설정이 옛 반으로 남은 경우) None을 돌려준다. 그러면 반별 일정을 거르지 않고 다 보여 준다."""
+        secret = next((k[:-1] if k.endswith("반") else k
+                       for k, v in (self.args.get("names") or {}).items() if v == "[반]"), None)
+        current = (newsletter.class_names(self.archive()) or [None])[0]
+        if not current:
+            return secret
+        hits = [t for t in class_tokens(issues) if t in current]
+        if hits:
+            return max(hits, key=len)
+        return secret if secret and secret in current else None
 
     def age_on(self, day):
         return newsletter.kid_age_on(day, self.args.get("kid_age"), self.args.get("kid_age_year"))
@@ -517,9 +547,9 @@ class Crema(Base):
         공지·알림장에서는 소식지 일정 이름(예: '김장')이 나오거나, '변경·취소' 말이 있거나,
         (공지만) 날짜와 행사 말이 함께 있는 문장을 쓴다. 다른 나이만 적힌 문장은 집에서 뺀다.
         두 번째 값은 LLM이 실패했을 때 그대로 보여 줄 목록(합치지 않은 것)."""
-        names = self.args.get("names") or {}
+        names = self.names()
         window = int(self.args.get("notice_days", 14))
-        lines, plain, topics, cls = [], [], set(), self.class_name()
+        lines, plain, topics, cls = [], [], set(), self.class_name(issues)
         kept = []
         for res in issues:
             posted = newsletter.kst_date(res.get("posted")) or today

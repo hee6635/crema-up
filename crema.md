@@ -65,6 +65,7 @@ http://192.168.50.243/local/crema.png   ← 포트 80
 - 내용이 바뀔 때만 LLM을 부른다. 실패하면 키워드 결과(문장 원문)를 보여 주고, 다음 30분 차례에 다시 시도한다. 실패 이유는 AppDaemon 로그에 WARNING으로 남는다.
 - AppDaemon `secrets.yaml` (GitHub에 올리지 않음):
   - `crema_names`(이름→가림말 dict. 반 이름은 `"[반]"`으로 가린다), `openrouter_api_key`, `gemini_api_key`
+    - 반 이름은 키즈노트 반 공지 기록(meta.json의 `class_name`)에서도 읽어 가린다(`newsletter.class_names`). 새 학년에 반이 바뀌어도 `crema_names`를 고치지 않아도 된다.
   - `crema_kid_age`(아이 반 나이, 한국식), `crema_kid_age_year`(그 나이였던 학년도). 3월마다 저절로 한 살 올라간다.
 - 이모지는 Noto Sans KR에 없어서 네모로 깨진다. 그래서 `digest.clean()`으로 지운다.
 - `calendar.kr_kidsnote_kit_daycare_schedule`는 아직 미사용.
@@ -90,6 +91,7 @@ http://192.168.50.243/local/crema.png   ← 포트 80
   - 실패하면 30분마다 다시, 최대 `newsletter_tries`(6)번. 지난달 호는 읽지 않는다.
   - 끝나면 바로 다시 그린다.
 - 나이 거르기: 아이 나이와 다른 나이만 적힌 행사('7세만' 등)는 뺀다. '만N세'는 한국식 N+2세로 본다. 반 이름이 적힌 행사는 우리 반 이름이 있을 때만 남긴다.
+  - 우리 반 이름은 키즈노트 반 이름 안에 들어 있는 소식지 반 이름으로 고른다(`Crema.class_name`). 소식지에 반 목록이 없으면 `crema_names`의 반 이름을 쓴다. 그것도 키즈노트 반 이름과 안 맞으면 반별 행사를 거르지 않고 다 보여 준다.
 - 반 이름·원 이름·아이 나이는 코드와 이 문서에 쓰지 않는다(저장소가 공개). 집 HA의 `secrets.yaml`에만 둔다.
 
 ### 일정 합치기 (최신 글 기준, 중복 없이)
