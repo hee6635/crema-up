@@ -58,8 +58,9 @@ public class MainActivity extends Activity {
 
     // 그림 좌표 (crema.py의 W, H, FOOT, CLOCK_W와 같아야 한다)
     static final int IMG_W = 758, IMG_H = 1024, FOOT = IMG_H - 62, CLOCK_W = 372;
-    static final int CLOCK_BASE = 118, CLOCK_SIZE = 116, DATE_BASE = 174, DATE_SIZE = 34, FOOT_SIZE = 22;
-    static final int DARK = Color.rgb(80, 80, 80);
+    static final int CLOCK_BASE = 118, CLOCK_SIZE = 116, DATE_BASE = 174, DATE_SIZE = 34, FOOT_SIZE = 24;
+    // 바닥 줄 글씨(이전/다음 페이지·배터리). 전자잉크에서 연한 회색은 묻혀서 #333으로.
+    static final int DARK = Color.rgb(51, 51, 51);
 
     final Handler handler = new Handler();
     final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.KOREA);
@@ -79,7 +80,7 @@ public class MainActivity extends Activity {
     // 서버 파일: crema.png, crema_kidsnote.png, crema_menu.png, crema_school.png. 받은 적 없는 그림의 페이지는 건너뛴다.
     // 오른쪽 버튼(오른쪽 1/3 탭)은 다음 페이지, 왼쪽 버튼(왼쪽 1/3 탭)은 이전 페이지. 3분 지나면 홈으로.
     static final String[] PAGE_SUFFIX = {"", "_kidsnote", "_menu", "_school"};
-    static final String[] PAGE_NAME = {"홈", "알림장", "식단", "학교"};
+    static final String[] PAGE_NAME = {"홈", "알림장", "유치원 식단", "학교"};
     static final long BACK_HOME_MS = 3 * 60 * 1000L;
     final Bitmap[] pics = new Bitmap[PAGE_SUFFIX.length];
     int page = 0;
@@ -364,7 +365,7 @@ public class MainActivity extends Activity {
         if (updateCode > currentCode()) r.append("업데이트 있음 (길게 눌러 설치) · ");
         if (wifi == -1) r.append("와이파이 끊김 · ");
         if (page != 0) r.append(PAGE_NAME[neighbor(1)]).append(" ▶ · ");
-        if (battery >= 0) r.append(charging ? "충전 중 " : "").append(battery).append('%');
+        if (battery >= 0) r.append(charging ? "충전 " : "").append(battery).append('%'); // '유치원 식단 ▶'과 한 줄에 들게 짧게
         if (page == 0 || fetchFailed) r.append(r.length() > 0 ? " · " : "").append(fetchMsg);
         right.setText(r.toString());
     }
