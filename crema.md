@@ -26,7 +26,8 @@ http://192.168.50.243/local/crema.png   ← 포트 80
 - 앱 화면:
   - 위: 큰 시계와 날짜·요일. 크레마 자체 시계로 1분마다 글자만 바뀌어 부분 갱신된다.
   - 가운데: crema.png. 30분마다 받고, 실패하면 1분 뒤 다시 받는다. 실패하는 동안에는 이전 그림이 남는다. 주소에 `?t=시각`을 붙여 캐시를 피한다.
-  - 맨 아래 작은 글씨: 배터리 %, 마지막 갱신 시각 또는 실패 이유
+  - 맨 아래 작은 글씨: 배터리 %(충전 중이면 "충전 중"), 와이파이 신호(매우 약함~아주 좋음, 끊김), 마지막 갱신 시각 또는 실패 이유. 1분마다 다시 읽는다.
+    - 예: `배터리 85% 충전 중 · 와이파이 좋음 · 갱신 12:50`
 - 앱 기능:
   - 화면 꺼짐 방지, Wi-Fi 유지, 부팅하면 자동 실행
   - 홈 화면으로 지정할 수 있다. 크레마 기본 홈 대신 이 앱이 뜬다.
@@ -43,8 +44,18 @@ http://192.168.50.243/local/crema.png   ← 포트 80
 - 모르는 키가 눌리면 상태줄에 "키 코드 N"을 띄움 → 크레마 옆 버튼 코드 확인용.
 
 ### 키즈노트 (KR Kidsnote Kit 포크 `hee6635/kr_kidsnote_kit`: 사진·영상 안 받음, 공지 40일 보관)
-- `sensor.kr_kidsnote_kit_unchecked_supply_requests`의 items(최대 20, posted/source/text) → `digest.py`로 이름 가리기 + Gemini 정리 → `crema_kidsnote.png`
-- 내용이 바뀔 때만 Gemini 호출. AppDaemon `secrets.yaml`에 `crema_names`(이름→가림말 dict), `gemini_api_key`.
+- `sensor.kr_kidsnote_kit_unchecked_supply_requests`의 items(최대 20, posted/source/text) → `digest.py`로 이모지 지우기 + 이름 가리기 + LLM 정리 → `crema_kidsnote.png`
+- **LLM은 OpenRouter 무료 모델을 쓴다** (2026-12-03 전환).
+  - Gemini는 이 계정의 Google Cloud 프로젝트가 무료 등급 대상이 아니라 403이 난다("free tier is not available for this project"). 결제를 켜야만 풀린다.
+  - 모델은 `apps.yaml`의 `openrouter_models` 순서대로 시도한다(OpenRouter는 최대 3개까지 받는다).
+    - 기본: `google/gemma-4-31b-it:free` → `google/gemma-4-26b-a4b-it:free` → `nvidia/nemotron-3.5-lightning:free`
+    - Gemma는 자주 붐벼서 429가 난다.
+    - `openrouter/free` 자동 선택은 1.7B 소형 모델이 걸릴 때가 있어 쓰지 않는다.
+  - 무료 한도: 하루 50회, 분당 20회. 응답은 20~40초 걸린다. 그래서 AppDaemon이 "Excessive time spent in callback" 경고를 남기지만 해롭지 않다. 메인 그림을 먼저 저장한다.
+  - OpenRouter 키가 없으면 `gemini_key`를 쓴다.
+- 내용이 바뀔 때만 LLM을 부른다. 실패하면 키워드 결과(문장 원문)를 보여 주고, 다음 30분 차례에 다시 시도한다. 실패 이유는 AppDaemon 로그에 WARNING으로 남는다.
+- AppDaemon `secrets.yaml`: `crema_names`(이름→가림말 dict), `openrouter_api_key`, `gemini_api_key`
+- 이모지는 Noto Sans KR에 없어서 네모로 깨진다. 그래서 `digest.clean()`으로 지운다.
 - `calendar.kr_kidsnote_kit_daycare_schedule`는 아직 미사용.
 
 ### PNG 내용 (crema.py)
@@ -66,16 +77,20 @@ http://192.168.50.243/local/crema.png   ← 포트 80
 - 실내: `sensor.lcd_th_sensor_ondo`, `sensor.lcd_th_sensor_seubdo`
 - 해: `sensor.sun_next_rising`, `sensor.sun_next_setting` (UTC 값을 한국 시간으로 바꿔 쓴다)
 
-### HA 설치 순서 (남은 일)
-1. AppDaemon 애드온을 설치한다 (설치 전에 사용자에게 확인을 받는다).
-   - 애드온 구성의 `python_packages`에 `Pillow`, `tzdata`를 넣는다.
-2. 폰트 `NotoSansKR.ttf`(가변 폰트, OFL 라이선스)를 Samba로 `\\192.168.50.243\config\fonts\`에 넣는다.
-   - `config\www` 폴더가 없으면 만든다.
-3. `crema.py`는 AppDaemon `apps/` 폴더에 복사하고, `apps.yaml` 내용은 그 폴더의 `apps.yaml`에 추가한다.
-   - 경로는 `/homeassistant/...` 기준이다. 애드온 버전에 따라 `/config/...`일 수 있다.
-4. 크레마 맨 아래 글씨가 "갱신 hh:mm"으로 바뀌는지 확인하고, 레이아웃을 다듬는다.
+### HA 설치 (2026-12-03 완료)
+1. AppDaemon 애드온 `a0d7b954_appdaemon`을 설치했다. 애드온 0.19.3, AppDaemon 4.5.13, Python 3.13.
+   - `python_packages`: `Pillow`, `tzdata`
+   - 설정 폴더는 `/addon_configs/a0d7b954_appdaemon`이다. Samba 공유 `addon_configs`로 연다.
+   - `appdaemon.yaml`의 위치와 시간대를 집으로 맞췄다(Asia/Seoul).
+2. 폰트 `NotoSansKR.ttf`(google/fonts의 가변 폰트, OFL)를 `\\192.168.50.243\config\fonts\`에 넣었다.
+3. `crema.py`, `digest.py`를 AppDaemon `apps/`에 넣고, `apps.yaml` 내용을 그 폴더의 `apps.yaml`에 추가했다.
+   - 경로는 `/homeassistant/...` 그대로 맞다. 애드온이 HA 설정 폴더를 `/homeassistant`로 연결한다.
+4. **AppDaemon 4.5 주의**: `run_every(cb, "now", interval)`은 첫 실행이 now+interval이다(즉 30분 뒤).
+   - 4.5 문서: "now"면 첫 실행이 now + interval이고, "immediate"면 바로 실행된다.
+   - 그래서 `"immediate"`로 바꿔, AppDaemon을 시작하거나 앱 파일을 고치자마자 그림을 한 번 만든다.
+5. 남은 일: 크레마 맨 아래 글씨가 "갱신 hh:mm"으로 바뀌는지 확인하고, 레이아웃을 다듬는다.
 
 ### 확인할 것
-- 실제 HA 데이터에서 예보 속성 형식과 `weather` 상태 값이 맞는지
+- ~~실제 HA 데이터에서 예보 속성 형식과 `weather` 상태 값이 맞는지~~ → 2026-12-03 확인함: 메인 그림의 모든 값이 정상으로 나온다.
 - 시계가 부분 갱신될 때 잔상이 얼마나 쌓이는지, 30분마다 화면 전체가 갱신되는지
 - 크레마 절전 설정이 Wi-Fi를 끄지 않는지

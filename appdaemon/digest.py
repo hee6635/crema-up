@@ -1,11 +1,13 @@
 """키즈노트·하이클래스 글 → 크레마용 짧은 요약.
 
-흐름: 키워드로 관련 문장만 고르기 → 이름·번호 가리기 → (선택) Gemini로 정리.
+흐름: 키워드로 관련 문장만 고르기 → 이모지 지우기·이름·번호 가리기 → (선택) LLM으로 정리.
+LLM은 Gemini(유료 키) 또는 OpenRouter(무료 모델)를 쓴다. 실패하면 키워드 결과를 그대로 쓴다.
 외부 패키지 없이 표준 라이브러리만 쓴다 (AppDaemon/Windows 어디서든 실행).
 
 사용:
-    d = digest(texts, names={"박민준": "아이", "김선영": "선생님"}, api_key=..., source="키즈노트")
-    # → {"supplies": [...], "notices": [{"text": ..., "due": ...}], "by": "gemini" | "keyword"}
+    d = digest(texts, names={"박민준": "아이", "김선영": "선생님"}, api_key=..., source="키즈노트",
+               provider="openrouter")  # 또는 provider="gemini"
+    # → {"supplies": [...], "notices": [{"text": ..., "due": ...}], "by": "gemini" | "openrouter" | "keyword"}
 """
 import json
 import re
@@ -15,7 +17,16 @@ KEYWORDS = ("준비물", "지참", "챙겨", "챙기", "가져오", "가져와",
             "신청", "휴원", "휴업", "행사", "체험", "견학", "소풍", "발표", "공연", "입고", "복장", "도시락")
 PHONE = re.compile(r"0\d{1,2}[-. ]?\d{3,4}[-. ]?\d{4}")
 CLASS = re.compile(r"\d+\s*학년\s*\d+\s*반")
+# 이모지·기호 (Noto Sans KR에 없어 네모로 깨짐). □(U+25A1) 같은 도형 기호는 남긴다.
+EMOJI = re.compile("[" + "".join(f"{chr(a)}-{chr(b)}" for a, b in ((0x1F000, 0x1FAFF), (0x2600, 0x27BF), (0x2B00, 0x2BFF))) + chr(0xFE0F) + chr(0x200D) + chr(0x20E3) + "]")
 MODEL = "gemini-flash-lite-latest"
+# OpenRouter 무료 모델: 앞에서부터 시도 (OpenRouter는 최대 3개까지 받는다). 붐비면 다음 모델로 넘어간다.
+OR_MODELS = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free", "nvidia/nemotron-3.5-lightning:free"]
+
+
+def clean(text):
+    """이모지를 지우고 공백을 정리한다."""
+    return re.sub(r"\s{2,}", " ", EMOJI.sub("", str(text))).strip()
 
 
 def sentences(text):
@@ -39,6 +50,34 @@ def mask(text, names):
     return CLASS.sub("[반]", text)
 
 
+def prompt(lines, source):
+    return (f"다음은 {source} 알림장/공지에서 뽑은 문장이다. 전자잉크 화면에 띄울 수 있게 정리해라.\n"
+            "- supplies: 아이가 챙겨갈 물건, 각 12자 이내 명사형 (예: '실내화', '리코더·음악책')\n"
+            "- notices: 부모가 할 일이나 일정, 각 22자 이내. due는 '12/4' 같은 날짜, 없으면 빈 문자열\n"
+            "- 중복은 합치고, 없는 내용은 지어내지 마라.\n\n" + "\n".join(f"- {l}" for l in lines))
+
+
+def parse(text):
+    """LLM 답에서 JSON 객체를 꺼내 형식을 맞춘다 (```json 울타리나 앞뒤 말이 붙어도 됨)."""
+    m = re.search(r"\{.*\}", text, re.S)
+    d = json.loads(m.group(0) if m else text)
+    return {"supplies": [str(s) for s in d.get("supplies") or [] if str(s).strip()],
+            "notices": [{"text": str(n.get("text") or ""), "due": str(n.get("due") or "")}
+                        for n in d.get("notices") or [] if isinstance(n, dict) and n.get("text")]}
+
+
+def openrouter(lines, source, api_key, models=None):
+    body = {"models": list(models or OR_MODELS)[:3], "temperature": 0,
+            "messages": [{"role": "user", "content": prompt(lines, source) +
+                          '\n\n다른 말 없이 JSON 객체 하나만 출력: {"supplies": ["..."], "notices": [{"text": "...", "due": "..."}]}'}]}
+    req = urllib.request.Request(
+        "https://openrouter.ai/api/v1/chat/completions", data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}", "X-Title": "crema-up"})
+    with urllib.request.urlopen(req, timeout=120) as r:  # 무료 모델은 20~40초 걸리기도 한다
+        out = json.load(r)
+    return parse(out["choices"][0]["message"]["content"])
+
+
 def gemini(lines, source, api_key, model=MODEL):
     schema = {
         "type": "OBJECT",
@@ -49,33 +88,34 @@ def gemini(lines, source, api_key, model=MODEL):
         },
         "required": ["supplies", "notices"],
     }
-    prompt = (f"다음은 {source} 알림장/공지에서 뽑은 문장이다. 전자잉크 화면에 띄울 수 있게 정리해라.\n"
-              "- supplies: 아이가 챙겨갈 물건, 각 12자 이내 명사형 (예: '실내화', '리코더·음악책')\n"
-              "- notices: 부모가 할 일이나 일정, 각 22자 이내. due는 '12/4' 같은 날짜, 없으면 빈 문자열\n"
-              "- 중복은 합치고, 없는 내용은 지어내지 마라.\n\n" + "\n".join(f"- {l}" for l in lines))
-    body = {"contents": [{"parts": [{"text": prompt}]}],
+    body = {"contents": [{"parts": [{"text": prompt(lines, source)}]}],
             "generationConfig": {"responseMimeType": "application/json", "responseSchema": schema, "temperature": 0}}
     req = urllib.request.Request(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
         data=json.dumps(body).encode(), headers={"Content-Type": "application/json", "x-goog-api-key": api_key})
     with urllib.request.urlopen(req, timeout=60) as r:
         out = json.load(r)
-    return json.loads(out["candidates"][0]["content"]["parts"][0]["text"])
+    return parse(out["candidates"][0]["content"]["parts"][0]["text"])
 
 
-def digest(texts, names, api_key=None, source="알림장", filter_lines=True):
-    """filter_lines=False: 이미 준비물로 뽑힌 문장(키즈노트 키트 센서)이라 키워드 거르기를 건너뜀."""
-    lines = [mask(s, names) for t in texts for s in (pick(t) if filter_lines else sentences(t))]
-    lines = list(dict.fromkeys(lines))  # 순서 유지 중복 제거
+def digest(texts, names, api_key=None, source="알림장", filter_lines=True,
+           provider="gemini", models=None, on_error=None):
+    """filter_lines=False: 이미 준비물로 뽑힌 문장(키즈노트 키트 센서)이라 키워드 거르기를 건너뜀.
+    provider: "gemini" 또는 "openrouter". on_error: 실패 이유를 받을 함수 (예: AppDaemon self.log)."""
+    lines = [mask(clean(s), names) for t in texts for s in (pick(t) if filter_lines else sentences(t))]
+    lines = list(dict.fromkeys(l for l in lines if l))  # 순서 유지 중복 제거
     if not lines:
         return {"supplies": [], "notices": [], "by": "keyword"}
     if api_key:
         try:
-            d = gemini(lines, source, api_key)
-            d["by"] = "gemini"
+            d = openrouter(lines, source, api_key, models) if provider == "openrouter" else gemini(lines, source, api_key)
+            d = {"supplies": [clean(s) for s in d["supplies"]],
+                 "notices": [{"text": clean(n["text"]), "due": n["due"]} for n in d["notices"]]}
+            d["by"] = provider
             return d
-        except Exception:  # Gemini 실패해도 화면은 비우지 않는다
-            pass
+        except Exception as e:  # LLM이 실패해도 화면은 비우지 않는다
+            if on_error:
+                on_error(f"{provider} 실패, 키워드로 대체: {e}")
     return {"supplies": [], "notices": [{"text": l, "due": ""} for l in lines], "by": "keyword"}
 
 

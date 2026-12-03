@@ -11,6 +11,7 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -45,6 +46,9 @@ public class MainActivity extends Activity {
     TextView clock, date, status;
     String fetchMsg = "";
     int battery = -1;
+    boolean charging;
+    int wifi = -2; // -2 모름, -1 끊김, 0~4 신호 세기
+    static final String[] WIFI_WORD = {"매우 약함", "약함", "보통", "좋음", "아주 좋음"};
     ImageView image;
     SharedPreferences prefs;
     WifiManager.WifiLock wifiLock;
@@ -65,10 +69,12 @@ public class MainActivity extends Activity {
             Date now = new Date();
             clock.setText(timeFmt.format(now));
             date.setText(dateFmt.format(now));
-            // 배터리는 따로 리시버를 두지 않고 1분마다 마지막 방송값만 읽는다
+            // 배터리·와이파이는 따로 리시버를 두지 않고 1분마다 현재 값만 읽는다
             Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             int pct = b == null ? -1 : b.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / Math.max(1, b.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
-            if (pct != battery) { battery = pct; showStatus(); }
+            boolean chg = b != null && b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+            int w = wifiLevel();
+            if (pct != battery || chg != charging || w != wifi) { battery = pct; charging = chg; wifi = w; showStatus(); }
             handler.postDelayed(this, 60000 - System.currentTimeMillis() % 60000);
         }
     };
@@ -149,8 +155,22 @@ public class MainActivity extends Activity {
         return t;
     }
 
+    /** -1: 끊김, 0~4: 신호 세기 (ACCESS_WIFI_STATE 권한만 필요) */
+    int wifiLevel() {
+        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+        if (wm == null || !wm.isWifiEnabled()) return -1;
+        WifiInfo info = wm.getConnectionInfo();
+        if (info == null || info.getNetworkId() == -1 || info.getIpAddress() == 0) return -1;
+        return WifiManager.calculateSignalLevel(info.getRssi(), WIFI_WORD.length);
+    }
+
+    // 맨 아래 작은 글씨: "배터리 85% 충전 중 · 와이파이 좋음 · 갱신 12:50"
     void showStatus() {
-        status.setText((battery >= 0 ? "배터리 " + battery + "% · " : "") + fetchMsg);
+        StringBuilder s = new StringBuilder();
+        if (battery >= 0) s.append("배터리 ").append(battery).append('%').append(charging ? " 충전 중" : "");
+        if (wifi != -2) s.append(s.length() > 0 ? " · " : "").append(wifi < 0 ? "와이파이 끊김" : "와이파이 " + WIFI_WORD[wifi]);
+        if (fetchMsg.length() > 0) s.append(s.length() > 0 ? " · " : "").append(fetchMsg);
+        status.setText(s.toString());
     }
 
     void toggle(int p) {

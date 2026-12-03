@@ -178,7 +178,8 @@ def save(img, out):
 
 class Crema(Base):
     def initialize(self):
-        self.run_every(self.update, "now", int(self.args.get("interval", 1800)))
+        # AppDaemon 4.5: "now"는 첫 실행이 interval 뒤라서, 바로 한 번 그리도록 "immediate"를 쓴다
+        self.run_every(self.update, "immediate", int(self.args.get("interval", 1800)))
 
     def collect(self):
         s = lambda e, a=None: self.get_state(e, attribute=a)
@@ -208,11 +209,18 @@ class Crema(Base):
     def kidsnote(self):
         items = self.get_state("sensor.kr_kidsnote_kit_unchecked_supply_requests", attribute="items") or []
         texts = [i.get("text") or "" for i in items[:10]]
-        # 같은 내용이면 Gemini를 다시 부르지 않는다 (30분마다 호출 방지)
+        # OpenRouter 키가 있으면 무료 모델, 없으면 Gemini 키를 쓴다
+        or_key = self.args.get("openrouter_key")
+        provider, api_key = ("openrouter", or_key) if or_key else ("gemini", self.args.get("gemini_key"))
+        # 같은 내용이면 LLM을 다시 부르지 않는다 (30분마다 호출 방지). 실패했으면 다음 차례에 다시 시도한다.
         key = "\n".join(texts)
         if key != getattr(self, "_kids_key", None):
-            self._kids = digest.digest(texts, self.args.get("names") or {}, self.args.get("gemini_key"), "키즈노트", filter_lines=False)
-            self._kids_key = key
+            self._kids = digest.digest(texts, self.args.get("names") or {}, api_key, "키즈노트", filter_lines=False,
+                                       provider=provider, models=self.args.get("openrouter_models"),
+                                       on_error=lambda m: self.log(m, level="WARNING"))
+            self.log(f"키즈노트 정리: {self._kids.get('by')} (문장 {len(texts)}개)")
+            if self._kids.get("by") != "keyword" or not api_key or not texts:
+                self._kids_key = key
         return self._kids
 
 
