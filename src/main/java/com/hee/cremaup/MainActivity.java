@@ -78,10 +78,10 @@ public class MainActivity extends Activity {
     // 0 홈(시계 + 날씨 + 학교·유치원 한 줄씩), 1 알림장: 학교 알림장(하이클래스) + 유치원 알림(키즈노트+소식지),
     // 2 오늘·내일 식단, 3 학교(급식·학사일정, 나이스).
     // 서버 파일: crema.png, crema_kidsnote.png, crema_menu.png, crema_school.png. 받은 적 없는 그림의 페이지는 건너뛴다.
-    // 오른쪽 버튼(오른쪽 1/3 탭)은 다음 페이지, 왼쪽 버튼(왼쪽 1/3 탭)은 이전 페이지. 3분 지나면 홈으로.
+    // 오른쪽 버튼(오른쪽 1/3 탭)은 다음 페이지, 왼쪽 버튼(왼쪽 1/3 탭)은 이전 페이지. 1분 지나면 홈으로.
     static final String[] PAGE_SUFFIX = {"", "_kidsnote", "_menu", "_school"};
     static final String[] PAGE_NAME = {"홈", "알림장", "유치원 식단", "학교"};
-    static final long BACK_HOME_MS = 3 * 60 * 1000L;
+    static final long BACK_HOME_MS = 60 * 1000L;
     final Bitmap[] pics = new Bitmap[PAGE_SUFFIX.length];
     int page = 0;
     float touchX;
