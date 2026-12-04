@@ -1326,7 +1326,8 @@ class Crema(Base):
                 state = newsletter.load_json(path) or {}
                 now = time.time()
                 items = state.get("items") or []
-                if state.get("src") != tag or not items or now - float(state.get("listed") or 0) > PHOTO_LIST_HOURS * 3600:
+                stale = not items or not isinstance(items[0], list)  # 옛 꼴(주소만)이면 다시 읽는다
+                if state.get("src") != tag or stale or now - float(state.get("listed") or 0) > PHOTO_LIST_HOURS * 3600:
                     items = photos.list_photos(src)
                     if not items:
                         self.log("사진 액자: 앨범(폴더)에서 사진을 못 찾았다", level="WARNING")
@@ -1335,10 +1336,10 @@ class Crema(Base):
                         state = {}
                     state.update(src=tag, items=items, listed=now)
                     self.log(f"사진 액자: 사진 {len(items)}장")
-                pick, turn = photos.next_photo(state, items)
+                picks, turn = photos.next_photos(state, items)
                 state.update(turn)
-                img = photos.open_photo(pick, W * 2, FOOT * 2)
-                save(photos.render_photo(img, W, H, FOOT - 6), out)
+                imgs = [photos.open_photo(p, W * 2, FOOT * 2) for p in picks]
+                save(photos.render_photo(imgs, W, H, FOOT - 6), out)
                 write_json(path, state)
             except Exception as e:  # 주소가 들어 있을 수 있는 원문 대신 종류만 적는다
                 self.log(f"사진 액자 실패 (30분 뒤 다시): {type(e).__name__} {str(e)[:60]}", level="WARNING")
