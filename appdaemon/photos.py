@@ -5,6 +5,8 @@
     lh3.googleusercontent.com/pw/… 사진 주소를 뽑는다. 구글 포토 API는 2025년부터 남의 사진첩을 못 읽게 막혀서
     이렇게 한다. 공식 방법이 아니라 구글이 페이지를 바꾸면 깨질 수 있다(그러면 지난번 그림이 그대로 남는다).
   - '/'로 시작하는 HA 안 폴더(예: /homeassistant/crema/photos): 그 안의 jpg·png를 쓴다.
+  - 공백으로 여러 개를 줄 수 있다(예: 첫째 앨범, 둘째 앨범). 그러면 가로 사진 두 장을 되도록 서로 다른 앨범에서
+    하나씩 골라 남매가 한 화면에 나오게 한다. 같은 사진이 두 앨범에 있어도 주소가 달라 따로 센다.
 - 링크를 아는 사람은 누구나 앨범을 볼 수 있으므로 링크는 비밀 설정에만 둔다. 저장소·로그에 쓰지 않는다.
 - 그림: 화면 전체에 사진을 채운다(사진 페이지는 앱이 바닥 줄을 숨긴다). 세로 사진은 잘라서 꽉 채운다. 가로 사진은
   다른 가로 사진과 둘씩 위아래로 놓는다(짝이 없으면 너비에 맞추고 위아래를 비운다). 앨범의 가로·세로는 공유 페이지의
@@ -55,12 +57,21 @@ def is_wide_file(path):
     return img.width > img.height
 
 
-def list_photos(src):
-    """출처의 사진 목록 [[사진, 가로인가], …]. 앨범이면 사진 주소, 폴더면 파일 경로."""
+def list_one(src):
+    """출처 하나의 사진 목록 [[사진, 가로인가], …]. 앨범이면 사진 주소, 폴더면 파일 경로."""
     if src.startswith("/"):
         files = sorted(os.path.join(src, n) for n in os.listdir(src) if n.lower().endswith(EXTS))
         return [[f, is_wide_file(f)] for f in files]
     return album_photos(get(src).decode("utf-8", "replace"))
+
+
+def list_photos(src):
+    """출처 문자열(공백·쉼표로 여럿)의 사진 목록 [[사진, 가로인가, 묶음], …]. 묶음은 출처 순서(0, 1, …)다.
+    아이별 앨범을 따로 주면 가로 사진 짝을 다른 묶음끼리 맞춘다(next_photos)."""
+    out = []
+    for g, one in enumerate(s for s in re.split(r"[\s,]+", src) if s):
+        out += [[u, wide, g] for u, wide in list_one(one)]
+    return out
 
 
 def open_photo(item, w, h):
@@ -166,9 +177,11 @@ def render_photo(imgs, W, H, area_h=None, corner=True):
 
 def next_photos(state, items):
     """다음에 보여 줄 사진 1~2장을 고른다. 가로 사진이면 순서에서 다음 가로 사진을 하나 더 당겨 와 둘을 함께 쓴다.
-    items: [[사진, 가로인가], …]. state: order(사진 순서), i. 한 바퀴 돌 때마다(목록이 바뀌어도) 순서를 섞는다.
+    짝은 되도록 다른 묶음(아이별 앨범)에서 고른다: 첫째 한 장 + 둘째 한 장. 없으면 아무 가로 사진.
+    items: [[사진, 가로인가(, 묶음)], …]. state: order(사진 순서), i. 한 바퀴 돌 때마다(목록이 바뀌어도) 순서를 섞는다.
     → ([사진, …], 새 상태)."""
-    wide = {u: bool(w) for u, w in items}
+    wide = {it[0]: bool(it[1]) for it in items}
+    group = {it[0]: (it[2] if len(it) > 2 else 0) for it in items}
     order = [u for u in state.get("order") or [] if u in wide]
     i = int(state.get("i") or 0)
     if set(order) != set(wide) or i >= len(order):
@@ -180,7 +193,8 @@ def next_photos(state, items):
         i = 0
     picks = [order[i]]
     if wide[order[i]]:
-        j = next((j for j in range(i + 1, len(order)) if wide[order[j]]), None)
+        rest = [j for j in range(i + 1, len(order)) if wide[order[j]]]
+        j = next((j for j in rest if group[order[j]] != group[order[i]]), rest[0] if rest else None)
         if j is not None:
             order.insert(i + 1, order.pop(j))  # 짝이 될 가로 사진을 바로 뒤로 당긴다
             picks.append(order[i + 1])
@@ -203,6 +217,11 @@ if __name__ == "__main__":
     flat = [p for ps in shown for p in ps]
     assert all(len(ps) == 1 or all(dict(items)[p] for p in ps) for ps in shown)
     assert sorted(flat[:5]) == ["a", "b", "c", "d", "e"]
+    kids = [["a1", True, 0], ["a2", True, 0], ["b1", True, 1], ["b2", True, 1]]
+    st = {}
+    for _ in range(2):
+        picks, st = next_photos(st, kids)
+        assert len(picks) == 2 and picks[0][0] != picks[1][0]  # 첫째 하나 + 둘째 하나
     tall = render_photo(Image.new("RGB", (300, 600), (200, 120, 50)), 758, 1024, 962)
     wide = render_photo(Image.new("RGB", (800, 400), (20, 40, 60)), 758, 1024, 962)
     pair = render_photo([Image.new("RGB", (800, 400), (20, 40, 60))] * 2, 758, 1024)
