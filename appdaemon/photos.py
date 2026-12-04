@@ -13,9 +13,12 @@
   원본 크기로 안다. 오른쪽 아래 구석은 흰색으로 부드럽게 바래게 한다(앱이 그 위에 시계를 쓴다, fade()).
   흑백 → 자동 대비 → 조금 밝게(전자잉크는 어둡게 보인다) → 살짝 선명하게 → 구석 바래기 → 16단계 회색 오차 확산.
 """
+import json
 import os
 import random
 import re
+import time
+import urllib.parse
 import urllib.request
 
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
@@ -40,6 +43,93 @@ def get(url, timeout=30):
         return r.read()
 
 
+# 공유 페이지는 처음 300장만 HTML에 넣고, 나머지는 스크롤할 때 웹앱이 batchexecute(snAcKc)로 300장씩 이어 받는다.
+# 사용자가 2026-12-04에 이 이어 받기를 쓰기로 했다(예전 사진까지 보려고). 비공식이라 구글이 바꾸면 처음 300장으로 돌아간다.
+RPC = "https://photos.google.com/_/PhotosUi/data/batchexecute"
+MAX_PAGES = 100   # 앨범 하나에 최대 3만 장
+PAGE_PAUSE = 1.0  # 이어 받기 사이 쉬는 초(천천히)
+
+
+def page_data(html):
+    """공유 페이지의 ds:1 데이터(사진 목록·이어 받기 토큰) → 리스트, 없으면 None."""
+    i = html.find("AF_initDataCallback({key: 'ds:1'")
+    if i < 0:
+        return None
+    a = html.find("data:", i) + 5
+    b = html.find(", sideChannel", a)
+    try:
+        return json.loads(html[a:b])
+    except ValueError:
+        return None
+
+
+def entries(rows):
+    """사진 항목들 → [[주소, 가로인가], …]. 항목: [미디어ID, [주소, 너비, 높이, …], …]"""
+    out = []
+    for it in rows or []:
+        try:
+            u, w, h = it[1][0], int(it[1][1]), int(it[1][2])
+        except (IndexError, TypeError, ValueError):
+            continue
+        if isinstance(u, str) and PHOTO.match(u):
+            out.append([u, w > h])
+    return out
+
+
+def more_photos(album_id, key, token, sid, bl, log=None):
+    """이어 받기 토큰으로 나머지 사진을 300장씩 받는다."""
+    out, pages = [], 0
+    path = urllib.parse.quote(f"/share/{album_id}", safe="")
+    url = f"{RPC}?rpcids=snAcKc&source-path={path}&f.sid={sid}&bl={bl}&hl=ko&rt=c"
+    while token and pages < MAX_PAGES:
+        inner = json.dumps([album_id, token, None, key])
+        body = urllib.parse.urlencode({"f.req": json.dumps([[["snAcKc", inner, None, "generic"]]])}).encode()
+        req = urllib.request.Request(url, data=body, headers={
+            "User-Agent": UA, "Accept-Language": "ko,en;q=0.8",
+            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            text = r.read().decode("utf-8", "replace")
+        row = next((ln for ln in text.splitlines() if ln.startswith('[["wrb.fr","snAcKc"')), None)
+        if not row:
+            if log:
+                log(f"사진 액자: 이어 받기 응답을 못 읽었다({pages}번째, {len(out)}장까지 씀)")
+            break
+        payload = json.loads(json.loads(row)[0][2])
+        out += entries(payload[1])
+        token = payload[2] if len(payload) > 2 else None
+        pages += 1
+        time.sleep(PAGE_PAUSE)
+    return out
+
+
+def album_all(share_url, log=None):
+    """공유 앨범의 사진 전부 [[주소, 가로인가], …]. 이어 받기가 안 되면 처음 300장."""
+    req = urllib.request.Request(share_url, headers={"User-Agent": UA, "Accept-Language": "ko,en;q=0.8"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        html, final = r.read().decode("utf-8", "replace"), r.geturl()
+    d = page_data(html)
+    if not d or not isinstance(d[1], list):
+        return album_photos(html)
+    first = entries(d[1]) or album_photos(html)
+    try:
+        u = urllib.parse.urlparse(final)
+        album_id = re.search(r"/share/([^/?]+)", u.path).group(1)
+        key = urllib.parse.parse_qs(u.query)["key"][0]
+        sid = re.search(r'"FdrFJe":"(-?\d+)"', html).group(1)
+        bl = re.search(r'"cfb2h":"([^"]+)"', html).group(1)
+        rest = more_photos(album_id, key, d[2] if len(d) > 2 else None, sid, bl, log)
+    except Exception as e:  # 이어 받기는 덤이다: 실패하면 처음 300장만 쓴다(주소는 로그에 쓰지 않는다)
+        if log:
+            log(f"사진 액자: 이어 받기 실패, 처음 {len(first)}장만 쓴다 ({type(e).__name__})")
+        rest = []
+    seen, out = set(), []
+    for it in first + rest:
+        if it[0] not in seen:
+            seen.add(it[0])
+            out.append(it)
+    return out
+
+
 def album_photos(html):
     """공유 앨범 페이지 HTML → [[주소, 가로인가], …] (나온 순서, 겹친 것은 한 번).
     크기가 안 붙은 주소는 세로로 본다."""
@@ -57,20 +147,20 @@ def is_wide_file(path):
     return img.width > img.height
 
 
-def list_one(src):
-    """출처 하나의 사진 목록 [[사진, 가로인가], …]. 앨범이면 사진 주소, 폴더면 파일 경로."""
+def list_one(src, log=None):
+    """출처 하나의 사진 목록 [[사진, 가로인가], …]. 앨범이면 사진 주소(이어 받기로 전부), 폴더면 파일 경로."""
     if src.startswith("/"):
         files = sorted(os.path.join(src, n) for n in os.listdir(src) if n.lower().endswith(EXTS))
         return [[f, is_wide_file(f)] for f in files]
-    return album_photos(get(src).decode("utf-8", "replace"))
+    return album_all(src, log)
 
 
-def list_photos(src):
+def list_photos(src, log=None):
     """출처 문자열(공백·쉼표로 여럿)의 사진 목록 [[사진, 가로인가, 묶음], …]. 묶음은 출처 순서(0, 1, …)다.
     아이별 앨범을 따로 주면 가로 사진 짝을 다른 묶음끼리 맞춘다(next_photos)."""
     out = []
     for g, one in enumerate(s for s in re.split(r"[\s,]+", src) if s):
-        out += [[u, wide, g] for u, wide in list_one(one)]
+        out += [[u, wide, g] for u, wide in list_one(one, log)]
     return out
 
 
