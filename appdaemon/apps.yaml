@@ -17,6 +17,7 @@ crema:
   # 학교 급식·학사일정(나이스). 없으면 두 줄을 지운다(학교 페이지를 안 그린다).
   school: !secret crema_school      # 예: {"office": "X10", "code": "0000000", "grade": 1, "school_year": 2026}
   neis_key: !secret neis_key        # 나이스 인증키(무료). 빈 문자열이면 키 없이 받는다(한 번에 5줄까지)
+  photos_album: !secret crema_photos_album  # 사진 액자: 구글 포토 공유 앨범 링크나 HA 폴더('/…'). 빈 문자열이면 사진 페이지 없음
   openrouter_key: !secret openrouter_api_key
   openrouter_models:                # 일정 합치기(글). 앞에서부터 시도, 최대 3개
     - google/gemma-4-31b-it:free

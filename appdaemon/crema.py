@@ -4,11 +4,13 @@
 메인 왼쪽 위의 시계·날짜(x < CLOCK_W, y < 200은 비워 둔다)와, 모든 페이지 맨 아래 FOOT 줄 아래의 페이지 점·배터리·
 이전/다음 페이지 이름. 그래서 여기서는 그 자리에 아무것도 그리지 않는다(메인 왼쪽 아래 일출·일몰만 서버가 쓴다).
 그림 네 장: crema.png(시계 옆 날씨 + 학교·유치원 한 줄씩), crema_kidsnote.png(알림장), crema_menu.png(오늘·내일 식단),
-crema_school.png(학교 급식·학사일정은 나이스, 알림장은 하이클래스. school 설정이 있을 때만).
+crema_school.png(학교 급식·학사일정은 나이스, 알림장은 하이클래스. school 설정이 있을 때만),
+crema_photo.png(사진 액자: 구글 포토 공유 앨범이나 HA 폴더. photos_album 설정이 있을 때만, 그릴 때마다 다음 사진).
 알림장은 집 PC가 하이클래스에서 읽어 이름을 가린 뒤 data_dir/hiclass.json에 넣어 준다(로그인은 PC 크롬에만 있다).
 render*()는 HA와 무관한 순수 함수라 로컬에서 바로 시험할 수 있다 (맨 아래 __main__).
 """
 import glob
+import hashlib
 import json
 import math
 import os
@@ -23,6 +25,7 @@ from PIL import Image, ImageDraw, ImageFont
 import digest
 import neis
 import newsletter
+import photos
 
 try:
     import hassapi as hass
@@ -35,7 +38,8 @@ W, H = 758, 1024  # 크레마 화면 전체. 모든 페이지가 같은 크기�
 HF = H
 FOOT = H - 62  # 바닥 줄. 이 아래는 앱이 페이지 점·배터리·이전/다음 이름을 얹는 자리다.
 CLOCK_W = 372  # 메인 왼쪽 위 시계 자리 너비(앱이 그린다). 여기에 세로줄을 긋고 오른쪽에 날씨를 그린다.
-PAGE_NAMES = ["홈", "알림장", "유치원 식단", "학교"]  # 앱의 페이지 순서와 같다
+PAGE_NAMES = ["홈", "알림장", "유치원 식단", "학교", "사진"]  # 앱의 페이지 순서와 같다
+PHOTO_LIST_HOURS = 6  # 공유 앨범 사진 목록을 다시 읽는 간격(사진 한 장은 그릴 때마다 받는다)
 # 전자잉크에서 연한 회색은 묻힌다. 보조 글씨도 #555(85) 정도로 진하게.
 BLACK, DARK, GRAY, WHITE = 0, 60, 85, 255
 ARCHIVE = "/homeassistant/.storage/kr_kidsnote_kit/archive"
@@ -1009,7 +1013,7 @@ def write_json(path, data):
 
 class Crema(Base):
     def initialize(self):
-        self._nl_thread = self._merge_thread = self._school_thread = None
+        self._nl_thread = self._merge_thread = self._school_thread = self._photo_thread = None
         # 지난번 합친 결과: 앱이 다시 시작돼도 글이 그대로면 LLM을 다시 부르지 않는다
         saved = newsletter.load_json(os.path.join(self.data_dir(), "merged.json")) or {}
         self._raw, self._merge_key = saved.get("items"), saved.get("key")
@@ -1081,7 +1085,8 @@ class Crema(Base):
         hc = newsletter.load_json(self.notes_path()) or {}
         school = school_items(recent_notes(hc, today), today) if hc else None  # 알림장 파일이 없으면 학교 칸 없음
 
-        pages = 4 if self.school_cfg() else 3  # 페이지 머리의 'N / M' (앱은 그림이 없는 페이지를 건너뛴다)
+        # 페이지 머리의 'N / M' (앱은 그림이 없는 페이지를 건너뛴다)
+        pages = (4 if self.school_cfg() else 3) + (1 if self.photo_src() else 0)
 
         def bottom():  # 메인 아래 상자: 학교·유치원 한 줄씩, 없으면 다음 일정 한 줄
             rows = box_rows(school_day(school or [], now), kid_day(self._items, now))
@@ -1103,6 +1108,7 @@ class Crema(Base):
                 save(render_school(meals, items, font_path, now, foot, pages), out.replace(".png", "_school.png"))
             except Exception as e:  # 학교 페이지 문제로 다른 페이지가 멈추지 않게
                 self.log(f"학교 페이지 그리기 실패: {e}", level="WARNING")
+        self.photo_job(out.replace(".png", "_photo.png"))
         again = bottom()
         if again != first:
             save(render(weather, font_path, now, *again), out)
@@ -1294,6 +1300,51 @@ class Crema(Base):
                                       and i["day"] <= d <= i["end"]), "")
             out.append(entry)
         return out
+
+    # ---------- 사진 액자 ----------
+    def photo_src(self):
+        """비밀 설정 crema_photos_album: 구글 포토 공유 앨범 링크나 HA 안 폴더('/…'). 비어 있으면 사진 페이지 없음.
+        링크는 아는 사람 누구나 앨범을 볼 수 있으므로 로그에 쓰지 않는다."""
+        src = str(self.args.get("photos_album") or "").strip()
+        return src or None
+
+    def photo_job(self, out):
+        """그릴 때마다(30분) 다음 사진 한 장으로 out을 새로 만든다. 받는 동안 다른 페이지를 막지 않게 백그라운드에서.
+        목록은 PHOTO_LIST_HOURS마다 다시 읽는다. 실패하면 지난번 그림이 그대로 남는다."""
+        src = self.photo_src()
+        if not src:
+            if os.path.exists(out):
+                os.remove(out)  # 설정을 빼면 페이지도 없앤다
+            return
+        if self._photo_thread and self._photo_thread.is_alive():
+            return
+        path = os.path.join(self.data_dir(), "photos.json")
+        tag = hashlib.sha256(src.encode()).hexdigest()[:12]  # 출처가 바뀌었는지만 본다(링크는 저장하지 않는다)
+
+        def work():
+            try:
+                state = newsletter.load_json(path) or {}
+                now = time.time()
+                items = state.get("items") or []
+                if state.get("src") != tag or not items or now - float(state.get("listed") or 0) > PHOTO_LIST_HOURS * 3600:
+                    items = photos.list_photos(src)
+                    if not items:
+                        self.log("사진 액자: 앨범(폴더)에서 사진을 못 찾았다", level="WARNING")
+                        return
+                    if state.get("src") != tag:
+                        state = {}
+                    state.update(src=tag, items=items, listed=now)
+                    self.log(f"사진 액자: 사진 {len(items)}장")
+                pick, turn = photos.next_photo(state, items)
+                state.update(turn)
+                img = photos.open_photo(pick, W * 2, FOOT * 2)
+                save(photos.render_photo(img, W, H, FOOT - 6), out)
+                write_json(path, state)
+            except Exception as e:  # 주소가 들어 있을 수 있는 원문 대신 종류만 적는다
+                self.log(f"사진 액자 실패 (30분 뒤 다시): {type(e).__name__} {str(e)[:60]}", level="WARNING")
+
+        self._photo_thread = threading.Thread(target=work, daemon=True)
+        self._photo_thread.start()
 
     # ---------- 학교 (나이스 급식·학사일정) ----------
     def school_cfg(self):
