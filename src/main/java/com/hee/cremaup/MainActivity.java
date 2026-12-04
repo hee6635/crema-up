@@ -69,6 +69,16 @@ public class MainActivity extends Activity {
     final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.KOREA);
     final SimpleDateFormat dateFmt = new SimpleDateFormat("M월 d일 (E)", Locale.KOREA);
     TextView clock, date, left, dots, right, photoClock;
+    View flash;
+    Bitmap shownPhoto; // 사진 페이지에 지금 떠 있는 그림(바뀌면 잔상을 지운다). 다른 페이지로 가면 null
+    static final long FLASH_MS = 500; // 전자잉크가 한 번 전체를 그리는 데 걸리는 시간쯤
+
+    final Runnable flashWhite = new Runnable() {
+        public void run() { flash.setBackgroundColor(Color.WHITE); handler.postDelayed(flashOff, FLASH_MS); }
+    };
+    final Runnable flashOff = new Runnable() {
+        public void run() { flash.setVisibility(View.GONE); }
+    };
     String fetchMsg = "";
     boolean fetchFailed;
     int battery = -1;
@@ -152,6 +162,10 @@ public class MainActivity extends Activity {
         right.setGravity(Gravity.RIGHT);
         photoClock = overlay(root, true, Color.BLACK);
         photoClock.setVisibility(View.GONE);
+        // 잔상 지우기용 화면 전체 덮개(맨 위). 사진 페이지에 들어가거나 사진이 바뀔 때 검게 → 희게 깜빡인다.
+        flash = new View(this);
+        flash.setVisibility(View.GONE);
+        root.addView(flash, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                 if (r - l != or - ol || b - t != ob - ot) placeOverlay(r - l, b - t);
@@ -395,6 +409,15 @@ public class MainActivity extends Activity {
         return s;
     }
 
+    /** 전자잉크 잔상 지우기: 덮개를 검게(FLASH_MS) → 희게(FLASH_MS) → 치워서 밑의 그림이 새로 그려지게 한다. */
+    void deghost() {
+        handler.removeCallbacks(flashWhite);
+        handler.removeCallbacks(flashOff);
+        flash.setBackgroundColor(Color.BLACK);
+        flash.setVisibility(View.VISIBLE);
+        handler.postDelayed(flashWhite, FLASH_MS);
+    }
+
     void step(int d) {
         showPage(neighbor(d));
     }
@@ -413,6 +436,9 @@ public class MainActivity extends Activity {
         dots.setVisibility(foot);
         right.setVisibility(foot);
         image.setImageBitmap(pics[p]);
+        // 사진은 회색이 많아 부분 갱신으로 바꾸면 앞 화면이 비친다. 들어올 때와 사진이 바뀔 때 화면 전체를 검게 → 희게 깜빡여 지운다.
+        if (photo && pics[p] != shownPhoto) deghost();
+        shownPhoto = photo ? pics[p] : null;
         handler.removeCallbacks(backHome);
         // 사진 페이지는 액자로 두는 곳이라 메인으로 돌아가지 않는다
         if (p != 0 && p != PHOTO_PAGE) handler.postDelayed(backHome, BACK_HOME_MS);
