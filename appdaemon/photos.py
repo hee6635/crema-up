@@ -191,14 +191,23 @@ def next_photos(state, items):
         if len(order) > 1 and order[0] == last:  # 바퀴가 바뀔 때 같은 사진이 연달아 나오지 않게
             order.append(order.pop(0))
         i = 0
+    last_single = state.get("single")  # 지난번 세로(한 장) 사진의 묶음
+    if not wide[order[i]] and last_single is not None and group[order[i]] == last_single:
+        # 세로 사진은 한 아이에게 몰리지 않게 묶음을 번갈아: 다른 묶음의 세로 사진을 앞으로 당긴다
+        j = next((j for j in range(i + 1, len(order)) if not wide[order[j]] and group[order[j]] != last_single), None)
+        if j is not None:
+            order.insert(i, order.pop(j))
     picks = [order[i]]
+    single = last_single
     if wide[order[i]]:
         rest = [j for j in range(i + 1, len(order)) if wide[order[j]]]
         j = next((j for j in rest if group[order[j]] != group[order[i]]), rest[0] if rest else None)
         if j is not None:
             order.insert(i + 1, order.pop(j))  # 짝이 될 가로 사진을 바로 뒤로 당긴다
             picks.append(order[i + 1])
-    return picks, {"order": order, "i": i + len(picks)}
+    else:
+        single = group[order[i]]
+    return picks, {"order": order, "i": i + len(picks), "single": single}
 
 
 if __name__ == "__main__":
@@ -222,6 +231,12 @@ if __name__ == "__main__":
     for _ in range(2):
         picks, st = next_photos(st, kids)
         assert len(picks) == 2 and picks[0][0] != picks[1][0]  # 첫째 하나 + 둘째 하나
+    tall = [["a1", False, 0], ["a2", False, 0], ["a3", False, 0], ["b1", False, 1], ["b2", False, 1], ["b3", False, 1]]
+    st, gs = {}, []
+    for _ in range(6):
+        picks, st = next_photos(st, tall)
+        gs.append(picks[0][0])
+    assert all(x != y for x, y in zip(gs, gs[1:]))  # 세로는 번갈아
     tall = render_photo(Image.new("RGB", (300, 600), (200, 120, 50)), 758, 1024, 962)
     wide = render_photo(Image.new("RGB", (800, 400), (20, 40, 60)), 758, 1024, 962)
     pair = render_photo([Image.new("RGB", (800, 400), (20, 40, 60))] * 2, 758, 1024)
