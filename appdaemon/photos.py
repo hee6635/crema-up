@@ -6,9 +6,10 @@
     이렇게 한다. 공식 방법이 아니라 구글이 페이지를 바꾸면 깨질 수 있다(그러면 지난번 그림이 그대로 남는다).
   - '/'로 시작하는 HA 안 폴더(예: /homeassistant/crema/photos): 그 안의 jpg·png를 쓴다.
 - 링크를 아는 사람은 누구나 앨범을 볼 수 있으므로 링크는 비밀 설정에만 둔다. 저장소·로그에 쓰지 않는다.
-- 그림: 화면 위쪽(바닥 줄 위)에 사진을 채운다. 세로 사진은 잘라서 꽉 채운다. 가로 사진은 다른 가로 사진과 둘씩
-  위아래로 놓는다(짝이 없으면 너비에 맞추고 위아래를 비운다). 앨범의 가로·세로는 공유 페이지의 원본 크기로 안다.
-  흑백 → 자동 대비 → 조금 밝게(전자잉크는 어둡게 보인다) → 살짝 선명하게 → 16단계 회색으로 오차 확산(Floyd-Steinberg).
+- 그림: 화면 전체에 사진을 채운다(사진 페이지는 앱이 바닥 줄을 숨긴다). 세로 사진은 잘라서 꽉 채운다. 가로 사진은
+  다른 가로 사진과 둘씩 위아래로 놓는다(짝이 없으면 너비에 맞추고 위아래를 비운다). 앨범의 가로·세로는 공유 페이지의
+  원본 크기로 안다. 오른쪽 아래 구석은 흰색으로 부드럽게 바래게 한다(앱이 그 위에 시계를 쓴다, fade()).
+  흑백 → 자동 대비 → 조금 밝게(전자잉크는 어둡게 보인다) → 살짝 선명하게 → 구석 바래기 → 16단계 회색 오차 확산.
 """
 import os
 import random
@@ -26,6 +27,9 @@ GAP = 10  # 가로 사진 두 장 사이 흰 줄
 EXTS = (".jpg", ".jpeg", ".png", ".webp")
 LEVELS = 16  # 크레마 전자잉크 회색 단계
 LANCZOS = getattr(Image, "Resampling", Image).LANCZOS
+# 오른쪽 아래 구석 바래기: 구석을 가운데로 한 타원(가로·세로 반지름). 가장자리 0 → 구석 1(흰색)로 가는 꺾은선
+FADE_RX, FADE_RY = 380, 210
+FADE_CURVE = ((0.0, 0.0), (0.35, 0.35), (0.6, 0.85), (1.0, 1.0))  # (가장자리에서 구석 쪽으로 간 비율, 흰색 비율)
 
 
 def get(url, timeout=30):
@@ -109,20 +113,46 @@ def cover(img, w, h):
     return img.crop((x, y, x + w, y + h))
 
 
-def render_photo(imgs, W, H, area_h):
-    """W×H 흰 바탕 위쪽 area_h 칸에 사진을 놓은 전자잉크용 흑백 그림.
-    사진 한 장이면 place(), 가로 사진 두 장이면 위아래 반씩 꽉 채운다."""
+def curve(t):
+    for (t0, v0), (t1, v1) in zip(FADE_CURVE, FADE_CURVE[1:]):
+        if t <= t1:
+            return v0 + (v1 - v0) * (t - t0) / (t1 - t0)
+    return 1.0
+
+
+def fade(page, rx=FADE_RX, ry=FADE_RY):
+    """오른쪽 아래 구석을 흰색으로 부드럽게 바래게 한다(타원 바깥은 그대로)."""
+    W, H = page.size
+    mask = Image.new("L", (rx, ry), 0)
+    px = mask.load()
+    for y in range(ry):
+        dy = (ry - y) / ry
+        for x in range(rx):
+            d = ((rx - x) / rx) ** 2 + dy * dy
+            if d < 1:
+                px[x, y] = round(255 * curve(1 - d ** 0.5))
+    corner = page.crop((W - rx, H - ry, W, H))
+    page.paste(Image.composite(Image.new("L", (rx, ry), 255), corner, mask), (W - rx, H - ry))
+    return page
+
+
+def render_photo(imgs, W, H, area_h=None, corner=True):
+    """W×H 흰 바탕 위쪽 area_h 칸(기본: 전체)에 사진을 놓은 전자잉크용 흑백 그림.
+    사진 한 장이면 place(), 가로 사진 두 장이면 위아래 반씩 꽉 채운다. corner면 오른쪽 아래를 바래게 한다."""
+    area_h = area_h or H
     page = Image.new("L", (W, H), 255)
     if isinstance(imgs, Image.Image):
         imgs = [imgs]
     if len(imgs) == 2:
         half = (area_h - GAP) // 2
         for k, img in enumerate(imgs):
-            page.paste(dither(tone(cover(img, W, half))), (0, k * (half + GAP)))
-        return page
-    pic, y = place(imgs[0], W, area_h)
-    page.paste(dither(tone(pic)), ((W - pic.width) // 2, y))
-    return page
+            page.paste(tone(cover(img, W, half)), (0, k * (half + GAP)))
+    else:
+        pic, y = place(imgs[0], W, area_h)
+        page.paste(tone(pic), ((W - pic.width) // 2, y))
+    if corner:
+        fade(page)
+    return dither(page)  # 흰 바탕은 흰색 그대로 남는다
 
 
 def next_photos(state, items):
@@ -166,7 +196,8 @@ if __name__ == "__main__":
     assert sorted(flat[:5]) == ["a", "b", "c", "d", "e"]
     tall = render_photo(Image.new("RGB", (300, 600), (200, 120, 50)), 758, 1024, 962)
     wide = render_photo(Image.new("RGB", (800, 400), (20, 40, 60)), 758, 1024, 962)
-    pair = render_photo([Image.new("RGB", (800, 400), (20, 40, 60))] * 2, 758, 1024, 956)
+    pair = render_photo([Image.new("RGB", (800, 400), (20, 40, 60))] * 2, 758, 1024)
     assert tall.size == wide.size == pair.size == (758, 1024) and wide.getpixel((10, 10)) == 255
-    assert pair.getpixel((10, 10)) != 255 and pair.getpixel((10, 474)) == 255
+    assert pair.getpixel((10, 10)) != 255 and pair.getpixel((10, 508)) == 255
+    assert pair.getpixel((757, 1023)) == 255  # 구석은 흰색
     print("ok")

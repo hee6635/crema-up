@@ -59,13 +59,16 @@ public class MainActivity extends Activity {
     // 그림 좌표 (crema.py의 W, H, FOOT, CLOCK_W와 같아야 한다)
     static final int IMG_W = 758, IMG_H = 1024, FOOT = IMG_H - 62, CLOCK_W = 372;
     static final int CLOCK_BASE = 118, CLOCK_SIZE = 116, DATE_BASE = 174, DATE_SIZE = 34, FOOT_SIZE = 24;
+    // 사진 페이지: 사진이 화면 전체이고 바닥 줄은 숨긴다. 서버가 흰색으로 바래게 한 오른쪽 아래 구석에 시계를 쓴다
+    // (오른쪽 끝 x = IMG_W - 24, 글자 바닥 y = IMG_H - PHOTO_CLOCK_BOTTOM). 배터리가 적으면 시계 앞에 붙인다.
+    static final int PHOTO_CLOCK_SIZE = 60, PHOTO_CLOCK_BOTTOM = 22, LOW_BATTERY = 20;
     // 바닥 줄 글씨(이전/다음 페이지·배터리). 전자잉크에서 연한 회색은 묻혀서 #333으로.
     static final int DARK = Color.rgb(51, 51, 51);
 
     final Handler handler = new Handler();
     final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.KOREA);
     final SimpleDateFormat dateFmt = new SimpleDateFormat("M월 d일 (E)", Locale.KOREA);
-    TextView clock, date, left, dots, right;
+    TextView clock, date, left, dots, right, photoClock;
     String fetchMsg = "";
     boolean fetchFailed;
     int battery = -1;
@@ -83,6 +86,7 @@ public class MainActivity extends Activity {
     static final String[] PAGE_SUFFIX = {"", "_kidsnote", "_menu", "_school", "_photo"};
     static final String[] PAGE_NAME = {"홈", "알림장", "유치원 식단", "학교", "사진"};
     static final long BACK_HOME_MS = 60 * 1000L;
+    static final int PHOTO_PAGE = 4; // PAGE_SUFFIX의 "_photo"
     final Bitmap[] pics = new Bitmap[PAGE_SUFFIX.length];
     int page = 0;
     float touchX;
@@ -106,6 +110,7 @@ public class MainActivity extends Activity {
             Date now = new Date();
             clock.setText(timeFmt.format(now));
             date.setText(dateFmt.format(now));
+            photoClock.setText(photoClockText(now));
             // 배터리·와이파이는 따로 리시버를 두지 않고 1분마다 현재 값만 읽는다
             Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             int pct = b == null ? -1 : b.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / Math.max(1, b.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
@@ -145,6 +150,8 @@ public class MainActivity extends Activity {
         right = overlay(root, false, DARK);
         dots.setGravity(Gravity.CENTER_HORIZONTAL);
         right.setGravity(Gravity.RIGHT);
+        photoClock = overlay(root, true, Color.BLACK);
+        photoClock.setVisibility(View.GONE);
         root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                 if (r - l != or - ol || b - t != ob - ot) placeOverlay(r - l, b - t);
@@ -208,6 +215,13 @@ public class MainActivity extends Activity {
         put(left, FOOT_SIZE * s, ox + 24 * s, mid, (int) half, false);
         put(dots, FOOT_SIZE * s, ox, mid, (int) (IMG_W * s), false);
         put(right, FOOT_SIZE * s, ox + (IMG_W - 24) * s - half, mid, (int) half, false);
+        // 사진 시계: 바랜 오른쪽 아래 구석. 오른쪽 끝에 맞추고 글자 바닥선을 IMG_H - PHOTO_CLOCK_BOTTOM에 둔다
+        photoClock.setTextSize(TypedValue.COMPLEX_UNIT_PX, PHOTO_CLOCK_SIZE * s);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.RIGHT | Gravity.BOTTOM;
+        lp.rightMargin = Math.round(vw - (ox + (IMG_W - 24) * s));
+        lp.bottomMargin = Math.round(vh - (oy + (IMG_H - PHOTO_CLOCK_BOTTOM) * s) - photoClock.getPaint().getFontMetrics().descent);
+        photoClock.setLayoutParams(lp);
     }
 
     /** baseline이면 y가 글자 바닥선, 아니면 글자 가운데 높이. */
@@ -371,6 +385,16 @@ public class MainActivity extends Activity {
         right.setText(r.toString());
     }
 
+    /** 사진 페이지 구석 글씨: "11:50", 배터리가 적고 충전 중이 아니면 앞에 작게 "배터리 15%  ". */
+    CharSequence photoClockText(Date now) {
+        String t = timeFmt.format(now);
+        if (battery < 0 || battery > LOW_BATTERY || charging) return t;
+        String pre = "배터리 " + battery + "%  ";
+        android.text.SpannableString s = new android.text.SpannableString(pre + t);
+        s.setSpan(new android.text.style.RelativeSizeSpan(0.45f), 0, pre.length(), 0);
+        return s;
+    }
+
     void step(int d) {
         showPage(neighbor(d));
     }
@@ -380,9 +404,18 @@ public class MainActivity extends Activity {
         int clockShown = p == 0 ? View.VISIBLE : View.GONE;
         clock.setVisibility(clockShown);
         date.setVisibility(clockShown);
+        // 사진 페이지는 액자처럼: 바닥 줄(이전/다음·점·배터리)을 숨기고 구석 시계만
+        boolean photo = p == PHOTO_PAGE;
+        photoClock.setText(photoClockText(new Date()));
+        photoClock.setVisibility(photo ? View.VISIBLE : View.GONE);
+        int foot = photo ? View.GONE : View.VISIBLE;
+        left.setVisibility(foot);
+        dots.setVisibility(foot);
+        right.setVisibility(foot);
         image.setImageBitmap(pics[p]);
         handler.removeCallbacks(backHome);
-        if (p != 0) handler.postDelayed(backHome, BACK_HOME_MS);
+        // 사진 페이지는 액자로 두는 곳이라 메인으로 돌아가지 않는다
+        if (p != 0 && p != PHOTO_PAGE) handler.postDelayed(backHome, BACK_HOME_MS);
         showStatus();
     }
 

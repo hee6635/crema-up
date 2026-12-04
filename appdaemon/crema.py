@@ -5,7 +5,8 @@
 이전/다음 페이지 이름. 그래서 여기서는 그 자리에 아무것도 그리지 않는다(메인 왼쪽 아래 일출·일몰만 서버가 쓴다).
 그림 네 장: crema.png(시계 옆 날씨 + 학교·유치원 한 줄씩), crema_kidsnote.png(알림장), crema_menu.png(오늘·내일 식단),
 crema_school.png(학교 급식·학사일정은 나이스, 알림장은 하이클래스. school 설정이 있을 때만),
-crema_photo.png(사진 액자: 구글 포토 공유 앨범이나 HA 폴더. photos_album 설정이 있을 때만, 그릴 때마다 다음 사진).
+crema_photo.png(사진 액자: 구글 포토 공유 앨범이나 HA 폴더. photos_album 설정이 있을 때만, 그릴 때마다 다음 사진.
+이 페이지만은 앱이 바닥 줄을 숨기고 오른쪽 아래 바랜 구석에 시계를 쓰므로 화면 전체에 그린다).
 알림장은 집 PC가 하이클래스에서 읽어 이름을 가린 뒤 data_dir/hiclass.json에 넣어 준다(로그인은 PC 크롬에만 있다).
 render*()는 HA와 무관한 순수 함수라 로컬에서 바로 시험할 수 있다 (맨 아래 __main__).
 """
@@ -1338,8 +1339,8 @@ class Crema(Base):
                     self.log(f"사진 액자: 사진 {len(items)}장")
                 picks, turn = photos.next_photos(state, items)
                 state.update(turn)
-                imgs = [photos.open_photo(p, W * 2, FOOT * 2) for p in picks]
-                save(photos.render_photo(imgs, W, H, FOOT - 6), out)
+                imgs = [photos.open_photo(p, W * 2, H * 2) for p in picks]
+                save(photos.render_photo(imgs, W, H), out)  # 화면 전체(앱이 사진 페이지의 바닥 줄을 숨긴다)
                 write_json(path, state)
             except Exception as e:  # 주소가 들어 있을 수 있는 원문 대신 종류만 적는다
                 self.log(f"사진 액자 실패 (30분 뒤 다시): {type(e).__name__} {str(e)[:60]}", level="WARNING")
