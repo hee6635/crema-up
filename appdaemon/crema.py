@@ -786,19 +786,29 @@ def kid_day(items, now):
     return None, []
 
 
-# 학교 알림장 줄 끝의 '챙겨오기' 같은 말 (메인 한 줄에서는 뺀다. 꼬리표와 괄호로 충분하다)
-FILLER = re.compile(r"\s*(?:을|를)?\s*(?:챙겨\s*오기|챙겨\s*오세요|챙겨\s*주세요|가져\s*오기|가지고\s*오기|준비해\s*오기|준비하기|지참하기|지참)"
-                    r"\s*[.!]?$")
+# 학교 알림장 줄 끝의 '챙겨오기', '준비해 주세요' 같은 말 (메인 한 줄에서는 뺀다. 꼬리표와 괄호로 충분하다)
+FILLER = re.compile(
+    r"\s*(?:을|를)?\s*(?:(?:챙겨|가져|가지고|준비해|보내)\s*(?:오기|와\s*주세요|오세요|주세요|보내\s*주세요|주시기\s*바랍니다)"
+    r"|준비\s*(?:하기|해\s*주세요|바랍니다)|지참\s*(?:하기|해\s*주세요|바랍니다)?)\s*[.!]?$")
+
+
+def once(text, word="준비물"):
+    """word가 여러 번 나오면 처음 것만 남긴다('준비물 안내 - 준비물 색종이' → '준비물 안내 - 색종이')."""
+    i = text.find(word)
+    if i < 0:
+        return text
+    return re.sub(r"\s{2,}", " ", text[:i + len(word)] + text[i + len(word):].replace(word, "")).strip()
 
 
 def school_brief(text):
-    """학교 알림장 한 줄을 메인 상자용으로 줄인다 → (제목, [괄호에 넣을 것]).
+    """학교 알림장 한 줄을 메인 상자용으로 줄인다 → (제목, [괄호에 넣을 것]). 알림장 페이지는 원문 그대로 둔다.
     'A : B'는 A가 제목이고, B에서 A에 이미 있는 낱말(앞부분이 같은 것 포함)과 끝의 '챙겨오기' 같은 말을 뺀 나머지가 괄호.
-    예: '장난감 만들기 준비물 : 장난감 2개 만들 준비물 챙겨오기' → ('장난감 만들기 준비물', ['2개'])."""
+    예: '장난감 만들기 준비물 : 장난감 2개 만들 준비물 챙겨오기' → ('장난감 만들기 준비물', ['2개']).
+    ':'가 없으면 끝말만 빼고 겹친 '준비물'은 한 번만: '색종이를 챙겨 오세요' → '색종이'."""
     text = text.strip().rstrip(".")
     m = re.match(r"(.{2,30}?[^\d\s])\s*:\s*(?!\d)(.+)$", text)  # '13:00' 같은 시각은 나누지 않는다
     if not m:
-        return FILLER.sub("", text).strip() or text, []
+        return once(FILLER.sub("", text).strip()) or text, []
     head, body = m.group(1).strip(), FILLER.sub("", m.group(2)).strip()
     seen = head.split()
     keep = [w for w in body.split() if not any(w == s or (len(w) >= 2 and s.startswith(w)) for s in seen)]
@@ -842,9 +852,33 @@ def box_rows(school, kids):
     kd, kl = kids
     if kl:
         it = next((i for i in kl if i.get("bring")), kl[0])
-        extras = ([it["note"]] if it.get("note") else []) + list(it.get("bring") or [])
-        rows.append({"tag": "유치원", "title": it["text"], "extras": extras, "day": kd})
+        if banner_ok(it):  # LLM이 합칠 때 같이 만든 한 줄 요약
+            rows.append({"tag": "유치원", "title": it["banner"].strip(), "extras": [], "day": kd})
+        else:
+            extras = ([it["note"]] if it.get("note") else []) + list(it.get("bring") or [])
+            rows.append({"tag": "유치원", "title": it["text"], "extras": extras, "day": kd})
     return rows
+
+
+def tidy_note(note):
+    """일정 메모의 머리말이 뒤에 또 나오면 머리말을 뗀다: '복장: 편한 복장' → '편한 복장' (모델마다 쓰는 꼴이 다르다)."""
+    m = re.match(r"([^:：]{1,6})\s*[:：]\s*(.+)$", note)
+    return m.group(2).strip() if m and m.group(1).strip() and m.group(1).strip() in m.group(2) else note
+
+
+def banner_ok(it):
+    """LLM이 준 메인 한 줄(banner)을 쓸지. 24자 이내, 괄호·[반] 없이, 낱말마다 그 일정의 text·note·bring에 글자 그대로 있고
+    (무료 모델은 글자를 바꿔 쓰기도 한다: 담그기→담치기), 준비물이 있으면 그중 하나는 들어 있어야 한다.
+    아니면 box_rows()가 일정 + (메모 · 준비물)로 직접 만든다."""
+    b = (it.get("banner") or "").strip()
+    if not b or len(b) > 24 or re.search(r"[()\[\]{}<>]", b):
+        return False
+    src = re.sub(r"\s", "", " ".join([it.get("text") or "", it.get("note") or ""] + list(it.get("bring") or [])))
+    tokens = [t for t in re.split(r"[\s·,/+]+", b) if t]
+    if not tokens or any(t not in src for t in tokens):
+        return False
+    flat = re.sub(r"\s", "", b)
+    return not it.get("bring") or any(re.sub(r"\s", "", x) in flat for x in it["bring"])
 
 
 def notes_label(hc, today):
@@ -1191,7 +1225,7 @@ class Crema(Base):
         lines, plain = self.merge_lines(today, issues)
         if not lines:
             return []
-        key = today.isoformat() + "\n" + "\n".join(lines)
+        key = f"v{digest.MERGE_V}\n{today.isoformat()}\n" + "\n".join(lines)  # 프롬프트가 바뀌어도 다시 합친다
         if key != self._merge_key and self.args.get("openrouter_key"):
             self.start_merge(key, lines, plain, today)
         raw = self._raw if self._raw is not None else plain
@@ -1202,7 +1236,8 @@ class Crema(Base):
             if (end or start) and (end or start) < today:
                 continue
             items.append({"day": start, "end": end if end and start and end > start else None,
-                          "text": it["text"], "bring": it.get("bring") or [], "note": it.get("note") or ""})
+                          "text": it["text"], "bring": it.get("bring") or [], "note": tidy_note(it.get("note") or ""),
+                          "banner": it.get("banner") or ""})
         items.sort(key=lambda i: (i["day"] is None, i["day"] or today))
         return items
 
@@ -1380,6 +1415,16 @@ if __name__ == "__main__":
         ("유치원", "깍두기 담그기", ["편한 복장", "앞치마", "머릿수건"], date(2026, 12, 4))]
     assert school_brief("장난감 만들기 준비물 : 장난감 2개 만들 준비물 챙겨오기") == ("장난감 만들기 준비물", ["2개"])
     assert school_brief("하교 시간 13:00 변경") == ("하교 시간 13:00 변경", [])
+    assert school_brief("미술 시간 색종이를 챙겨 오세요") == ("미술 시간 색종이", [])
+    assert school_brief("준비물 안내 - 준비물 색종이") == ("준비물 안내 - 색종이", [])
+    assert tidy_note("복장: 편한 복장") == "편한 복장" and tidy_note("날짜 변경") == "날짜 변경"
+    kim = {"text": "깍두기 담그기 체험", "note": "편한 복장", "bring": ["앞치마", "머릿수건"]}
+    assert banner_ok(dict(kim, banner="깍두기 체험 · 앞치마·머릿수건"))
+    assert not banner_ok(dict(kim, banner="깍두기 담치기 · 앞치마"))  # 글자를 바꿔 썼다
+    assert not banner_ok(dict(kim, banner="깍두기 체험 (앞치마)"))  # 괄호
+    assert not banner_ok(dict(kim, banner="깍두기 담그기 체험 편한 복장"))  # 준비물이 없다
+    assert box_rows((None, []), (date(2026, 12, 4), [dict(kim, banner="깍두기 체험 · 앞치마·머릿수건")]))[0]["title"] == \
+        "깍두기 체험 · 앞치마·머릿수건"
     assert day_title(date(2026, 12, 4), now.date()) == "내일 12/4 (금)" and day_title(date(2026, 12, 7), now.date()) == "월요일 12/7"
     assert is_night(datetime(2026, 12, 3, 0, 0), None, None) and not is_night(datetime(2026, 12, 3, 12, 0), None, None)
     render(fake, sys.argv[1], now, rows).save(sys.argv[2].replace(".png", "_chip.png"))

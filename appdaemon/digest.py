@@ -26,6 +26,8 @@ EMOJI = re.compile("[" + "".join(f"{chr(a)}-{chr(b)}" for a, b in ((0x1F000, 0x1
 MODEL = "gemini-flash-lite-latest"
 # OpenRouter 무료 모델: 앞에서부터 시도 (OpenRouter는 최대 3개까지 받는다). 붐비면 다음 모델로 넘어간다.
 OR_MODELS = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free", "nvidia/nemotron-3.5-lightning:free"]
+# 합치기 프롬프트·출력 형식 판. 바꾸면 올린다(crema.py가 저장된 합친 결과를 버리고 다시 합친다). 2: banner 추가
+MERGE_V = 2
 
 
 def clean(text):
@@ -115,6 +117,8 @@ def merge_prompt(lines, today):
             "- text와 bring은 글에 적힌 말을 그대로 써라. 맞춤법을 고치거나 다른 말로 바꾸지 마라.\n"
             "- date는 '12/4' 형식, 기간이면 end에 끝날. 날짜가 없는 당부나 준비물은 date를 빈 문자열로.\n"
             "- text는 16자 이내, bring은 물건마다 10자 이내, note는 14자 이내(복장 안내 등).\n"
+            "- banner는 메인 화면 한 줄 요약이다: 공백 포함 22자 이내, 괄호 없이, 준비물이 있으면 준비물 위주로 "
+            "(예: '깍두기 체험 · 앞치마·머릿수건'). 그 항목의 text·note·bring에 있는 낱말만 글자 그대로 써라.\n"
             "- 지난 일정은 빼라. 없는 내용은 지어내지 마라.\n\n" + "\n".join(lines))
 
 
@@ -126,7 +130,8 @@ def parse_items(text):
         if isinstance(it, dict) and clean(it.get("text") or ""):
             out.append({"date": str(it.get("date") or ""), "end": str(it.get("end") or ""),
                         "text": clean(it.get("text")), "note": clean(it.get("note") or ""),
-                        "bring": [clean(b) for b in it.get("bring") or [] if clean(b)]})
+                        "bring": [clean(b) for b in it.get("bring") or [] if clean(b)],
+                        "banner": clean(it.get("banner") or "")})  # 메인 한 줄(쓸지는 crema.banner_ok가 본다)
     return out
 
 
@@ -135,7 +140,7 @@ def merge(lines, today, api_key, models=None):
     body = {"models": list(models or OR_MODELS)[:3], "temperature": 0,
             "messages": [{"role": "user", "content": merge_prompt(lines, today) +
                           '\n\n다른 말 없이 JSON 객체 하나만 출력: {"items": [{"date": "12/4", "end": "", '
-                          '"text": "...", "bring": ["..."], "note": "..."}]}'}]}
+                          '"text": "...", "bring": ["..."], "note": "...", "banner": "..."}]}'}]}
     req = urllib.request.Request(
         "https://openrouter.ai/api/v1/chat/completions", data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}", "X-Title": "crema-up"})
