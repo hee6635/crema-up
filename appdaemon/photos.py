@@ -23,7 +23,7 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 PHOTO = re.compile(r"https://lh3\.googleusercontent\.com/pw/[A-Za-z0-9_\-]+")
 # 공유 페이지 데이터에는 사진 주소 바로 뒤에 원본 너비·높이가 있다: "주소",4000,3000
 SIZED = re.compile(r'"(https://lh3\.googleusercontent\.com/pw/[A-Za-z0-9_\-]+)",(\d+),(\d+)')
-GAP = 10  # 가로 사진 두 장 사이 흰 줄
+GAP = 6  # 가로 사진 두 장 사이 흰 줄(네컷 사진처럼)
 EXTS = (".jpg", ".jpeg", ".png", ".webp")
 LEVELS = 16  # 크레마 전자잉크 회색 단계
 LANCZOS = getattr(Image, "Resampling", Image).LANCZOS
@@ -143,16 +143,25 @@ def render_photo(imgs, W, H, area_h=None, corner=True):
     page = Image.new("L", (W, H), 255)
     if isinstance(imgs, Image.Image):
         imgs = [imgs]
+    boxes = []  # 사진이 놓인 자리 (x0, y0, x1, y1)
     if len(imgs) == 2:
         half = (area_h - GAP) // 2
-        for k, img in enumerate(imgs):
-            page.paste(tone(cover(img, W, half)), (0, k * (half + GAP)))
+        for (y0, y1), img in zip(((0, half), (half + GAP, area_h)), imgs):  # 아래 사진이 나머지 한 줄까지
+            page.paste(tone(cover(img, W, y1 - y0)), (0, y0))
+            boxes.append((0, y0, W, y1))
     else:
         pic, y = place(imgs[0], W, area_h)
-        page.paste(tone(pic), ((W - pic.width) // 2, y))
+        x = (W - pic.width) // 2
+        page.paste(tone(pic), (x, y))
+        boxes.append((x, y, x + pic.width, y + pic.height))
     if corner:
         fade(page)
-    return dither(page)  # 흰 바탕은 흰색 그대로 남는다
+    # 오차 확산은 이웃으로 번지므로, 사진 밖(사이 흰 줄·위아래 여백)은 확산 뒤에 다시 흰색으로 둔다
+    dith = dither(page)
+    out = Image.new("L", (W, H), 255)
+    for b in boxes:
+        out.paste(dith.crop(b), b[:2])
+    return out
 
 
 def next_photos(state, items):
@@ -198,6 +207,6 @@ if __name__ == "__main__":
     wide = render_photo(Image.new("RGB", (800, 400), (20, 40, 60)), 758, 1024, 962)
     pair = render_photo([Image.new("RGB", (800, 400), (20, 40, 60))] * 2, 758, 1024)
     assert tall.size == wide.size == pair.size == (758, 1024) and wide.getpixel((10, 10)) == 255
-    assert pair.getpixel((10, 10)) != 255 and pair.getpixel((10, 508)) == 255
+    assert pair.getpixel((10, 10)) != 255 and all(pair.getpixel((x, y)) == 255 for x in range(758) for y in (509, 514))
     assert pair.getpixel((757, 1023)) == 255  # 구석은 흰색
     print("ok")
