@@ -866,6 +866,19 @@ def tidy_note(note):
     return m.group(2).strip() if m and m.group(1).strip() and m.group(1).strip() in m.group(2) else note
 
 
+# 문장 끝말 (모델이 '겉옷은 날씨에 알맞게' + note '입혀주세요'처럼 한 문장을 나눠 넣을 때가 있다)
+ENDING = re.compile(r"(?:주세요|바랍니다|합니다|입니다|됩니다|하기|세요|해요|니다)[.!]?$")  # '필요' 같은 말은 안 걸리게 '요' 하나로는 안 본다
+
+
+def tidy_item(text, note):
+    """일정 글과 메모를 정리한다 → (글, 메모). 메모가 띄어쓰기 없는 문장 끝말 한 낱말이면('입혀주세요')
+    괄호 메모가 아니라 글의 끝이므로 글에 붙인다. '편한 복장', '취소', '날짜 변경' 같은 메모는 그대로."""
+    note = tidy_note(note)
+    if note and " " not in note and len(note) <= 8 and ENDING.search(note):
+        return f"{text} {note}".strip(), ""
+    return text, note
+
+
 def banner_ok(it):
     """LLM이 준 메인 한 줄(banner)을 쓸지. 24자 이내, 괄호·[반] 없이, 낱말마다 그 일정의 text·note·bring에 글자 그대로 있고
     (무료 모델은 글자를 바꿔 쓰기도 한다: 담그기→담치기), 준비물이 있으면 그중 하나는 들어 있어야 한다.
@@ -1235,9 +1248,9 @@ class Crema(Base):
             end = newsletter.to_date(it.get("end"), today.year, today.month)
             if (end or start) and (end or start) < today:
                 continue
+            text, note = tidy_item(it["text"], it.get("note") or "")
             items.append({"day": start, "end": end if end and start and end > start else None,
-                          "text": it["text"], "bring": it.get("bring") or [], "note": tidy_note(it.get("note") or ""),
-                          "banner": it.get("banner") or ""})
+                          "text": text, "bring": it.get("bring") or [], "note": note, "banner": it.get("banner") or ""})
         items.sort(key=lambda i: (i["day"] is None, i["day"] or today))
         return items
 
@@ -1418,6 +1431,9 @@ if __name__ == "__main__":
     assert school_brief("미술 시간 색종이를 챙겨 오세요") == ("미술 시간 색종이", [])
     assert school_brief("준비물 안내 - 준비물 색종이") == ("준비물 안내 - 색종이", [])
     assert tidy_note("복장: 편한 복장") == "편한 복장" and tidy_note("날짜 변경") == "날짜 변경"
+    assert tidy_item("겉옷은 날씨에 알맞게", "입혀주세요") == ("겉옷은 날씨에 알맞게 입혀주세요", "")
+    assert tidy_item("깍두기 담그기 체험", "복장: 편한 복장") == ("깍두기 담그기 체험", "편한 복장")
+    assert tidy_item("가면무도회", "취소") == ("가면무도회", "취소")
     kim = {"text": "깍두기 담그기 체험", "note": "편한 복장", "bring": ["앞치마", "머릿수건"]}
     assert banner_ok(dict(kim, banner="깍두기 체험 · 앞치마·머릿수건"))
     assert not banner_ok(dict(kim, banner="깍두기 담치기 · 앞치마"))  # 글자를 바꿔 썼다
