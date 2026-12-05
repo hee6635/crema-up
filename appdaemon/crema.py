@@ -685,12 +685,20 @@ def hol_fill(w, h, base):
     return photos.dither(col.resize((w, h)))
 
 
+# 달력 아래 가족 메모 칸 (2026-12-05 사용자 요청): 채팅처럼 가장 최근에 쓴 메모가 맨 아래,
+# 새 메모가 오면 예전 것이 한 줄씩 위로 밀려 올라간다. 칸 크기는 늘 같다(앱의 날짜 누르기 자리가 흔들리지 않게).
+MEMO_ROWS, MEMO_LH, MEMO_HEAD = 4, 44, 30  # 보일 메모 수, 한 줄 높이, '메모' 제목 줄 높이
+MEMO_BOTTOM = FOOT - 8
+MEMO_TOP = MEMO_BOTTOM - MEMO_ROWS * MEMO_LH - MEMO_HEAD  # 제목 줄 위
+CAL_BOTTOM = MEMO_TOP - 14  # 달력 칸 아래 끝
+
+
 def cal_geom(md_, y0=108):
     """달력 칸 자리: (앞 빈칸 수, 줄 수, 칸 너비, 칸 시작 y, 칸 높이). 앱이 누른 날짜를 찾을 때도 같은 값(cal_json)."""
     lead = (date(md_["year"], md_["month"], 1).weekday() + 1) % 7  # 일요일 시작
     rows = (lead + len(md_["days"]) + 6) // 7
     gy = y0 + 38
-    return lead, rows, (W - 48) / 7, gy, (FOOT - 12 - gy) / rows
+    return lead, rows, (W - 48) / 7, gy, (CAL_BOTTOM - gy) / rows
 
 
 def cal_json(md_):
@@ -705,10 +713,10 @@ def cal_json(md_):
             "cw": cw, "gy": gy, "rh": rh, "days": days}
 
 
-def render_calendar(md_, font_path, now=None):
-    """달력 페이지(W×H): 언제쉬어 내 근무 + 가족 일정. md_: sin.month_data() 결과.
-    쉬는 날은 칸을 칠하고 근무 글자를 검은 딱지로, 공휴일은 칸 아래쪽으로 진해지는 그라데이션 + 굵은 이름,
-    오늘은 굵은 테두리. 칸에 안 들어가는 일정은 '+N'."""
+def render_calendar(md_, font_path, now=None, feed=()):
+    """달력 페이지(W×H): 언제쉬어 내 근무 + 가족 일정, 아래엔 가족 메모 칸. md_: sin.month_data() 결과,
+    feed: sin.memo_feed() 결과(쓴 때 최근 것 먼저). 쉬는 날은 칸을 칠하고 근무 글자를 검은 딱지로,
+    공휴일은 칸 아래쪽으로 진해지는 그라데이션 + 굵은 이름, 오늘은 굵은 테두리. 칸에 안 들어가는 일정은 '+N'."""
     now = now or datetime.now(TZ)
     today = now.date()
     img = Image.new("L", (W, H), WHITE)
@@ -718,7 +726,7 @@ def render_calendar(md_, font_path, now=None):
     lead, rows, cw, gy, rh = cal_geom(md_, y0)
     for i, wd in enumerate("일월화수목금토"):
         g.text((24 + cw * i + cw / 2, y0), wd, font=F(24, True), fill=BLACK if i in (0, 6) else DARK, anchor="ma")
-    ev_f, line = F(19), 25
+    ev_f, line = F(19), 23  # 메모 칸만큼 칸이 낮아져서 줄 간격을 좁혔다 (6줄 달도 일정 두 줄)
     for d, info in md_["days"].items():
         n = lead + d.day - 1
         x0, top = 24 + cw * (n % 7), gy + rh * (n // 7)
@@ -749,14 +757,42 @@ def render_calendar(md_, font_path, now=None):
         # '대체공휴일(설날)'은 칸에 안 들어가서 '대체휴일'로 (날짜 누르면 뜨는 창엔 전체 이름)
         hol = "대체휴일" if info["hol"].startswith("대체공휴일") else info["hol"]
         texts = ([hol] if hol else []) + info["events"]
-        room = max(0, int((bot - top - 50) // line))
+        room = max(0, int((bot - top - 46) // line))
         for j, t in enumerate(texts[:room]):
             f = F(19, True) if info["hol"] and j == 0 else ev_f  # 공휴일 이름은 굵게
             if j == room - 1 and len(texts) > room:
                 t, f = f"+{len(texts) - j}", ev_f
-            g.text((x0 + 6, top + 48 + j * line), fit(g, t, f, cw - 10), font=f, fill=BLACK)
+            g.text((x0 + 6, top + 44 + j * line), fit(g, t, f, cw - 10), font=f, fill=BLACK)
+    draw_memo_feed(g, F, feed, now)
     footer(g, F)
     return img
+
+
+def draw_memo_feed(g, F, feed, now):
+    """달력 아래 메모 칸: 맨 아래 줄이 가장 최근에 쓴 메모, 위로 갈수록 예전 것 (MEMO_ROWS개까지).
+    한 줄: 메모 날짜 · 첫 줄 글(시간이 있으면 앞에) · 오른쪽 끝에 쓴 사람과 쓴 때."""
+    today = now.date()
+    hf, df, tf, mf = F(22, True), F(22, True), F(24), F(19)
+    mid = MEMO_TOP + MEMO_HEAD / 2
+    g.text((24, mid), "메모", font=hf, fill=BLACK, anchor="lm")
+    g.rectangle([24 + g.textlength("메모", font=hf) + 12, mid - 1, W - 24, mid], fill=GRAY)
+    if not feed:
+        g.text((W / 2, MEMO_BOTTOM - MEMO_ROWS * MEMO_LH / 2), "가족 메모가 없어요", font=F(22), fill=GRAY, anchor="mm")
+        return
+    dw = g.textlength("12/30 수", font=df) + 16  # 날짜 칸 너비
+    shown = feed[:MEMO_ROWS]
+    for i, m in enumerate(shown):  # i = 0 이 맨 아래(가장 최근)
+        bot = MEMO_BOTTOM - i * MEMO_LH
+        cy = bot - MEMO_LH / 2
+        if i < len(shown) - 1:  # 위 메모와 사이 줄
+            g.rectangle([24, bot - MEMO_LH, W - 24, bot - MEMO_LH], fill=REST_FILL)
+        g.text((24, cy), day_label(m["date"], today), font=df, fill=BLACK if m["date"] >= today else DARK, anchor="lm")
+        meta = " · ".join(x for x in (m["who"], note_when(m, now)) if x)
+        mw = g.textlength(meta, font=mf)
+        g.text((W - 24, cy), meta, font=mf, fill=DARK, anchor="rm")
+        text = f"{m['time']} {m['text']}" if m["time"] else m["text"]
+        x = 24 + dw
+        g.text((x, cy), fit(g, text, tf, W - 24 - mw - 16 - x), font=tf, fill=BLACK, anchor="lm")
 
 
 # 포스트잇 페이지는 채팅처럼: 가장 최근 것이 맨 아래, 새 글이 오면 예전 것이 위로 밀려 올라간다 (2026-12-05 사용자 요청).
@@ -1306,18 +1342,21 @@ class Crema(Base):
 
     # ---------- 언제쉬어 달력·포스트잇 ----------
     def calendar_job(self, out, font_path, now):
-        """이번 달 ±2개월: 달력 crema_cal{_m2,_m1,,_p1,_p2}.png, 포스트잇 crema_memo{같은 꼬리}[_2,_3..].png
+        """이번 달 ±2개월: 달력 crema_cal{_m2,_m1,,_p1,_p2}.png(아래에 가족 메모 칸), 포스트잇 crema_memo{같은 꼬리}[_2,_3..].png
         (1장은 최근 것부터 아래에서 위로 들어가는 만큼, 2장부터 예전 것).
         앱은 꼬리 없는 이번 달을 먼저 받고, 다른 달·다음 장은 넘길 때 받는다(없으면 1장으로)."""
         if not getattr(self, "_fs", None):
             self._fs = sin.Firestore(self.args["sin_key"])
-        sch, memos, board = sin.load(self._fs, self.args["sin_household"], self.args["sin_uid"])
+        sch, memos, board, names = sin.load(self._fs, self.args["sin_household"], self.args["sin_uid"])
         hol = sin.holidays(os.path.join(self.data_dir(), "holidays.json"))
+        feed = sin.memo_feed(memos, names)  # 달력 아래 메모 칸은 어느 달이든 같다(쓴 때 순서)
+        for n in board:  # 포스트잇에 붙인 사람도 지금 이름으로
+            n["byName"] = names.get(n.get("by")) or n.get("byName") or ""
         for off in range(-2, 3):
             y, m = sin.month_add(now.year, now.month, off)
             tag = "" if off == 0 else f"_{'p' if off > 0 else 'm'}{abs(off)}"
             md_ = sin.month_data(y, m, sch, memos, board, hol)
-            save(render_calendar(md_, font_path, now), out.replace(".png", f"_cal{tag}.png"))
+            save(render_calendar(md_, font_path, now, feed), out.replace(".png", f"_cal{tag}.png"))
             write_json(out.replace(".png", f"_cal{tag}.json"), cal_json(md_))
             chunks = board_pages(sin.board_month(board, y, m), font_path)
             pages = len(chunks)
@@ -1729,4 +1768,12 @@ if __name__ == "__main__":
     assert is_night(datetime(2026, 12, 3, 0, 0), None, None) and not is_night(datetime(2026, 12, 3, 12, 0), None, None)
     render(fake, sys.argv[1], now, rows).save(sys.argv[2].replace(".png", "_chip.png"))
     render_detail(school, items, sys.argv[1], now).save(sys.argv[2].replace(".png", "_kidsnote.png"))
+    jan = sin.month_data(2027, 1, None, [], [], {})  # 1월 1일이 금요일 → 6줄 달
+    feed = [{"date": date(2026, 12, 11), "time": "15:00", "text": "김장", "who": "남편", "t": 1796346000000},
+            {"date": date(2026, 12, 3), "time": "", "text": "지난 일", "who": "아내", "t": 1796000000000}]
+    cal = render_calendar(jan, sys.argv[1], now, feed)
+    lead, rows, cw, gy, rh = cal_geom(jan)
+    assert cal.size == (W, H) and rows == 6 and gy + rh * rows <= MEMO_TOP and int((rh - 46) // 23) >= 2
+    assert render_calendar(jan, sys.argv[1], now).size == (W, H)  # 메모가 없어도
+    cal.save(sys.argv[2].replace(".png", "_cal.png"))
     print("ok", sys.argv[2])

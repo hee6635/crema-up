@@ -5,13 +5,14 @@
 - 근무: households/{hid}/schedules/{내 uid} 의 pattern·anchor·overrides·holRest (앱 schShift와 같은 계산)
 - 일정: households/{hid}/memos (가족에게 공유된 메모만 서버에 있다)
 - 포스트잇: households/{hid}/board (mk = 'YYYY-MM' 달별, torn = 뗀 것)
+- 가족 이름: households/{hid}/members (name, 문서 id = uid)
 """
 import json
 import os
 import time
 import urllib.error
 import urllib.request
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 HOL_URL = "https://raw.githubusercontent.com/hee6635/sin/HEAD/data/holidays.json"  # 출처: 한국천문연구원 특일 정보
 # 특일 정보의 공식 이름 → 달력에 보일 이름 (2026-12-05 사용자 요청). '대체공휴일(기독탄신일)'처럼 안에 든 것도 바꾼다.
@@ -173,6 +174,32 @@ def note_lines(n):
     return [(t, False) for t in (n.get("text") or "").split("\n")]
 
 
+def ts_ms(v):
+    """Firestore 시각 글('2026-12-04T02:25:15.270Z', UTC) → epoch ms. 모르면 0."""
+    try:
+        return int(datetime.strptime(str(v)[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
+    except ValueError:
+        return 0
+
+
+def memo_feed(memos, names=None):
+    """달력 아래 메모 칸용: 가족 메모를 쓴 때(createdAt) 최근 것 먼저 [{'date', 'time', 'text'(첫 줄), 'who', 't'(ms)}].
+    끝낸 할 일·빈 글은 뺀다(달력 칸과 같다). who는 지금 가족 이름(members), 없으면 쓸 때 이름(byName)."""
+    out = []
+    for mo in memos:
+        text = (mo.get("text") or "").strip()
+        if not text or (mo.get("todo") and mo.get("done")):
+            continue
+        try:
+            d = date.fromisoformat(mo.get("date") or "")
+        except ValueError:
+            continue
+        out.append({"date": d, "time": mo.get("time") or "", "text": text.splitlines()[0],
+                    "who": (names or {}).get(mo.get("by")) or mo.get("byName") or "",
+                    "t": ts_ms(mo.get("createdAt") or mo.get("updatedAt"))})
+    return sorted(out, key=lambda x: (x["t"], x["date"]), reverse=True)
+
+
 def board_month(board, y, m):
     """그 달 포스트잇(뗀 것 빼고), 최근 것 먼저."""
     mk = f"{y:04d}-{m:02d}"
@@ -181,9 +208,11 @@ def board_month(board, y, m):
 
 
 def load(fs, hid, uid):
-    """Firestore에서 한 번에 읽기: (내 근무표 또는 None, 메모들, 포스트잇들)."""
+    """Firestore에서 한 번에 읽기: (내 근무표 또는 None, 메모들, 포스트잇들, 가족 이름 {uid: 이름}).
+    이름은 앱처럼 지금 이름을 쓴다(메모의 byName은 쓸 때 이름이라 예전 이름이 남아 있다)."""
     base = f"households/{hid}/"
-    return fs.doc(base + "schedules/" + uid), fs.docs(base + "memos"), fs.docs(base + "board")
+    names = {m["_id"]: m.get("name") or "" for m in fs.docs(base + "members")}
+    return fs.doc(base + "schedules/" + uid), fs.docs(base + "memos"), fs.docs(base + "board"), names
 
 
 if __name__ == "__main__":  # 시험: python3 sin.py
@@ -212,4 +241,10 @@ if __name__ == "__main__":  # 시험: python3 sin.py
     assert month_add(2026, 12, 1) == (2027, 1) and month_add(2026, 1, -2) == (2025, 11)
     assert hol_name("기독탄신일") == "성탄절" and hol_name("대체공휴일(기독탄신일)") == "대체공휴일(성탄절)"
     assert hol_name("설날") == "설날"
+    assert ts_ms("2026-12-04T02:25:15.270Z") == 1796351115000 and ts_ms(None) == 0
+    feed = memo_feed([{"date": "2026-12-11", "text": "김장\n자세히", "by": "u1", "byName": "옛이름", "createdAt": "2026-12-04T01:00:00Z"},
+                      {"date": "2026-12-28", "text": "치과", "time": "15:00", "by": "u2", "createdAt": "2026-12-04T02:00:00Z"},
+                      {"date": "2026-12-01", "text": "끝낸 일", "todo": True, "done": True, "createdAt": "2026-12-04T03:00:00Z"},
+                      {"date": "", "text": "날짜 없음"}], {"u1": "남편"})
+    assert [(x["text"], x["who"], x["time"]) for x in feed] == [("치과", "", "15:00"), ("김장", "남편", "")]
     print("ok")
