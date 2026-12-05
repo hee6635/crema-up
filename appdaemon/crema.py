@@ -27,6 +27,7 @@ import digest
 import neis
 import newsletter
 import photos
+import sin
 
 try:
     import hassapi as hass
@@ -39,7 +40,7 @@ W, H = 758, 1024  # 크레마 화면 전체. 모든 페이지가 같은 크기�
 HF = H
 FOOT = H - 62  # 바닥 줄. 이 아래는 앱이 페이지 점·배터리·이전/다음 이름을 얹는 자리다.
 CLOCK_W = 372  # 메인 왼쪽 위 시계 자리 너비(앱이 그린다). 여기에 세로줄을 긋고 오른쪽에 날씨를 그린다.
-PAGE_NAMES = ["홈", "알림장", "유치원 식단", "학교", "사진"]  # 앱의 페이지 순서와 같다
+PAGE_NAMES = ["홈", "알림장", "유치원 식단", "학교", "달력", "포스트잇", "사진"]  # 앱의 페이지 순서와 같다
 PHOTO_LIST_HOURS = 24  # 공유 앨범 사진 목록을 다시 읽는 간격(이어 받기로 수천 장이라 하루 한 번. 사진은 그릴 때마다 한 장)
 # 전자잉크에서 연한 회색은 묻힌다. 보조 글씨도 #555(85) 정도로 진하게.
 BLACK, DARK, GRAY, WHITE = 0, 60, 85, 255
@@ -672,6 +673,107 @@ def render_school(meals, items, font_path, now=None, foot="", pages=4):
     return img
 
 
+def render_calendar(md_, font_path, now=None):
+    """달력 페이지(W×H): 언제쉬어 내 근무 + 가족 일정. md_: sin.month_data() 결과.
+    쉬는 날은 칸을 칠하고 근무 글자를 검은 딱지로, 오늘은 굵은 테두리. 칸에 안 들어가는 일정은 '+N'."""
+    now = now or datetime.now(TZ)
+    today = now.date()
+    img = Image.new("L", (W, H), WHITE)
+    g = ImageDraw.Draw(img)
+    F = lambda s, b=False: font(font_path, s, b)
+    y0 = page_head(g, F, f"{md_['year']}년 {md_['month']}월")
+    first = date(md_["year"], md_["month"], 1)
+    lead = (first.weekday() + 1) % 7  # 일요일 시작
+    rows = (lead + len(md_["days"]) + 6) // 7
+    cw = (W - 48) / 7
+    for i, wd in enumerate("일월화수목금토"):
+        g.text((24 + cw * i + cw / 2, y0), wd, font=F(24, True), fill=BLACK if i in (0, 6) else DARK, anchor="ma")
+    gy = y0 + 38
+    rh = (FOOT - 12 - gy) / rows
+    ev_f, line = F(19), 25
+    for d, info in md_["days"].items():
+        n = lead + d.day - 1
+        x0, top = 24 + cw * (n % 7), gy + rh * (n // 7)
+        x1, bot = x0 + cw, top + rh
+        if info["rest"]:
+            g.rectangle([x0, top, x1, bot], fill=225)
+        g.rectangle([x0, top, x1, bot], outline=GRAY, width=1)
+        if d == today:
+            g.rectangle([x0 + 2, top + 2, x1 - 2, bot - 2], outline=BLACK, width=5)
+        red = n % 7 == 0 or info["hol"]  # 흑백이라 빨간 날은 굵게+밑줄
+        g.text((x0 + 8, top + 6), str(d.day), font=F(26, True), fill=BLACK if red or d >= today else DARK)
+        if red:
+            tw = g.textlength(str(d.day), font=F(26, True))
+            g.rectangle([x0 + 8, top + 38, x0 + 8 + tw, top + 40], fill=BLACK)
+        k = info["shift"]
+        if k:
+            f = F(26 if len(k) == 1 else 20, True)
+            cx, cy = x1 - 26, top + 22
+            if info["rest"]:
+                tw = max(36, g.textlength(k, font=f) + 12)
+                g.rounded_rectangle([cx + 18 - tw, cy - 17, cx + 18, cy + 17], 6, fill=BLACK)
+                g.text((cx + 18 - tw / 2, cy), k, font=f, fill=WHITE, anchor="mm")
+            else:
+                g.text((cx + 18, cy), k, font=f, fill=BLACK, anchor="rm")
+        texts = ([info["hol"]] if info["hol"] else []) + info["events"]
+        room = max(0, int((bot - top - 50) // line))
+        for j, t in enumerate(texts[:room]):
+            if j == room - 1 and len(texts) > room:
+                t = f"+{len(texts) - j}"
+            g.text((x0 + 6, top + 48 + j * line), fit(g, t, ev_f, cw - 10), font=ev_f, fill=BLACK)
+    footer(g, F)
+    return img
+
+
+def render_board(notes, title, page, pages, font_path):
+    """포스트잇 페이지(W×H): 한 장에 4개(2×2). notes: 이 페이지 몫 (sin.board_month 순서)."""
+    img = Image.new("L", (W, H), WHITE)
+    g = ImageDraw.Draw(img)
+    F = lambda s, b=False: font(font_path, s, b)
+    y0 = page_head(g, F, title, page, pages) + 10
+    if not notes:
+        g.text((W / 2, (y0 + FOOT) / 2), "이 달 포스트잇이 없어요", font=F(32), fill=GRAY, anchor="mm")
+    gap = 24
+    pw, ph = (W - 48 - gap) / 2, (FOOT - 20 - y0 - gap) / 2
+    hf, bf, lh = F(30, True), F(28), 40
+    for i, n in enumerate(notes[:4]):
+        x0, top = 24 + (pw + gap) * (i % 2), y0 + (ph + gap) * (i // 2)
+        x1, bot = x0 + pw, top + ph
+        g.rectangle([x0 + 6, top + 6, x1 + 6, bot + 6], fill=GRAY)  # 그림자
+        g.rectangle([x0, top, x1, bot], fill=WHITE, outline=BLACK, width=3)
+        y, inner = top + 16, pw - 36
+        lines = sin.note_lines(n)
+        if n.get("type") == "list" or n.get("title"):
+            for part in wrap(g, sin.note_title(n), hf, inner)[:2]:
+                g.text((x0 + 18, y), part, font=hf, fill=BLACK)
+                y += lh + 2
+            y += 4
+        is_list = n.get("type") == "list"
+        ind = 36 if is_list else 0  # 할 일 칸 자리 (글꼴에 ☐☑가 없어서 직접 그린다)
+        out = []  # (글, 끝냄, 첫 줄인지)
+        for text, done in lines:
+            for j, part in enumerate(wrap(g, text, bf, inner - ind) or [""]):
+                out.append((part, done, j == 0))
+        room = int((bot - 44 - y) // lh)
+        for j, (part, done, head) in enumerate(out[:room]):
+            if j == room - 1 and len(out) > room:
+                part, head = "…", False
+            x = x0 + 18 + ind
+            if is_list and head:
+                bx, by = x0 + 18, y + 8
+                g.rectangle([bx, by, bx + 24, by + 24], outline=GRAY if done else BLACK, width=3)
+                if done:
+                    g.line([(bx + 5, by + 12), (bx + 10, by + 19), (bx + 20, by + 5)], fill=BLACK, width=4)
+            g.text((x, y), part, font=bf, fill=GRAY if done else BLACK)
+            if done and part != "…":
+                g.rectangle([x, y + 21, x + g.textlength(part, font=bf), y + 22], fill=GRAY)
+            y += lh
+        if n.get("byName"):
+            g.text((x0 + 18, bot - 14), n["byName"], font=F(20), fill=DARK, anchor="ls")
+    footer(g, F)
+    return img
+
+
 def day_items(items, now):
     """유치원 일정 중 아침(10시 전)엔 오늘 것, 그 뒤엔 다음 등원일 것: [(한 줄 글, 준비물이 있는지)]. 없으면 []."""
     today = now.date()
@@ -1087,7 +1189,7 @@ class Crema(Base):
         school = school_items(recent_notes(hc, today), today) if hc else None  # 알림장 파일이 없으면 학교 칸 없음
 
         # 페이지 머리의 'N / M' (앱은 그림이 없는 페이지를 건너뛴다)
-        pages = (4 if self.school_cfg() else 3) + (1 if self.photo_src() else 0)
+        pages = (4 if self.school_cfg() else 3) + (2 if self.args.get("sin_key") else 0) + (1 if self.photo_src() else 0)
 
         def bottom():  # 메인 아래 상자: 학교·유치원 한 줄씩, 없으면 다음 일정 한 줄
             rows = box_rows(school_day(school or [], now), kid_day(self._items, now))
@@ -1109,10 +1211,38 @@ class Crema(Base):
                 save(render_school(meals, items, font_path, now, foot, pages), out.replace(".png", "_school.png"))
             except Exception as e:  # 학교 페이지 문제로 다른 페이지가 멈추지 않게
                 self.log(f"학교 페이지 그리기 실패: {e}", level="WARNING")
+        if self.args.get("sin_key"):
+            try:
+                self.calendar_job(out, font_path, now)
+            except Exception as e:  # 언제쉬어 문제로 다른 페이지가 멈추지 않게
+                self.log(f"달력·포스트잇 그리기 실패: {e}", level="WARNING")
         self.photo_job(out.replace(".png", "_photo.png"))
         again = bottom()
         if again != first:
             save(render(weather, font_path, now, *again), out)
+
+    # ---------- 언제쉬어 달력·포스트잇 ----------
+    def calendar_job(self, out, font_path, now):
+        """이번 달 ±2개월: 달력 crema_cal{_m2,_m1,,_p1,_p2}.png, 포스트잇 crema_memo{같은 꼬리}[_2,_3..].png (4개씩).
+        앱은 꼬리 없는 이번 달을 먼저 받고, 다른 달·다음 장은 넘길 때 받는다(없으면 1장으로)."""
+        if not getattr(self, "_fs", None):
+            self._fs = sin.Firestore(self.args["sin_key"])
+        sch, memos, board = sin.load(self._fs, self.args["sin_household"], self.args["sin_uid"])
+        hol = sin.holidays(os.path.join(self.data_dir(), "holidays.json"))
+        for off in range(-2, 3):
+            y, m = sin.month_add(now.year, now.month, off)
+            tag = "" if off == 0 else f"_{'p' if off > 0 else 'm'}{abs(off)}"
+            save(render_calendar(sin.month_data(y, m, sch, memos, board, hol), font_path, now),
+                 out.replace(".png", f"_cal{tag}.png"))
+            notes = sin.board_month(board, y, m)
+            pages = max(1, math.ceil(len(notes) / 4))
+            name = lambda p: out.replace(".png", f"_memo{tag}" + ("" if p == 1 else f"_{p}") + ".png")
+            for p in range(1, pages + 1):
+                save(render_board(notes[(p - 1) * 4:p * 4], f"포스트잇 · {m}월", p, pages, font_path), name(p))
+            p = pages + 1
+            while os.path.exists(name(p)):  # 포스트잇이 줄면 남은 옛 장을 지운다
+                os.remove(name(p))
+                p += 1
 
     # ---------- 월 소식지 ----------
     def issues(self, today):

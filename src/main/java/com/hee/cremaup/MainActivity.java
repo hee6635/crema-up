@@ -91,14 +91,20 @@ public class MainActivity extends Activity {
     WifiManager.WifiLock wifiLock;
     boolean loading; // UI 스레드에서만 읽고 씀
     // 0 홈(시계 + 날씨 + 학교·유치원 한 줄씩), 1 알림장: 학교 알림장(하이클래스) + 유치원 알림(키즈노트+소식지),
-    // 2 오늘·내일 식단, 3 학교(급식·학사일정, 나이스).
-    // 서버 파일: crema.png, crema_kidsnote.png, crema_menu.png, crema_school.png, crema_photo.png(사진 액자).
+    // 2 오늘·내일 식단, 3 학교(급식·학사일정, 나이스), 4 달력·5 포스트잇(언제쉬어, 이번 달 ±2개월, 포스트잇은 4개씩 여러 장).
+    // 서버 파일: crema.png, crema_kidsnote.png, crema_menu.png, crema_school.png, crema_cal.png, crema_memo.png, crema_photo.png(사진 액자).
+    // 다른 달은 crema_cal_m1.png·_p2 처럼 꼬리가 붙고, 포스트잇 2장째부터는 crema_memo_p1_2.png 처럼 _장 번호가 붙는다.
     // 받은 적 없는 그림의 페이지는 건너뛴다.
     // 오른쪽 버튼(오른쪽 1/3 탭)은 다음 페이지, 왼쪽 버튼(왼쪽 1/3 탭)은 이전 페이지. 1분 지나면 홈으로.
-    static final String[] PAGE_SUFFIX = {"", "_kidsnote", "_menu", "_school", "_photo"};
-    static final String[] PAGE_NAME = {"홈", "알림장", "유치원 식단", "학교", "사진"};
+    static final String[] PAGE_SUFFIX = {"", "_kidsnote", "_menu", "_school", "_cal", "_memo", "_photo"};
+    static final String[] PAGE_NAME = {"홈", "알림장", "유치원 식단", "학교", "달력", "포스트잇", "사진"};
+    static final String[] PAGE_KEY = {"home", "kidsnote", "menu", "school", "cal", "memo", "photo"}; // 수신 서버 /page/이름
+    static final int CAL_PAGE = 4, MEMO_PAGE = 5, MAX_MONTH = 2; // 서버가 이번 달 ±2개월만 그린다
+    int monthOff = 0, memoPage = 1; // 달력·포스트잇에서 보고 있는 달(이번 달 기준)과 포스트잇 장
+    static final int PORT = 8080; // HA(rest_command)·지그비 버튼이 부르는 수신 서버. 집 안 와이파이에서만 쓴다.
+    java.net.ServerSocket server;
     static final long BACK_HOME_MS = 60 * 1000L;
-    static final int PHOTO_PAGE = 4; // PAGE_SUFFIX의 "_photo"
+    static final int PHOTO_PAGE = 6; // PAGE_SUFFIX의 "_photo"
     final Bitmap[] pics = new Bitmap[PAGE_SUFFIX.length];
     int page = 0;
     float touchX;
@@ -114,7 +120,10 @@ public class MainActivity extends Activity {
     };
 
     final Runnable backHome = new Runnable() {
-        public void run() { showPage(0); }
+        public void run() {
+            showPage(0);
+            if (monthOff != 0 || memoPage != 1) { monthOff = 0; memoPage = 1; handler.removeCallbacks(fetch); handler.post(fetch); }
+        }
     };
 
     final Runnable tick = new Runnable() {
@@ -198,6 +207,7 @@ public class MainActivity extends Activity {
         setLight(false);
         handler.post(tick);
         handler.post(fetch);
+        startServer();
     }
 
     TextView overlay(FrameLayout root, boolean bold, int color) {
@@ -290,6 +300,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
         if (wifiLock.isHeld()) wifiLock.release();
+        try { if (server != null) server.close(); } catch (IOException ignored) { }
         super.onDestroy();
     }
 
@@ -475,7 +486,7 @@ public class MainActivity extends Activity {
         String error = null;
         for (int i = 0; i < PAGE_SUFFIX.length; i++) {
             try {
-                got[i] = fetchBitmap(url.replace(".png", PAGE_SUFFIX[i] + ".png"));
+                got[i] = fetchBitmap(pageUrl(url, i, monthOff, memoPage));
             } catch (Exception e) {
                 if (i == 0) error = e.getClass().getSimpleName() + ": " + e.getMessage(); // 상태는 메인 그림 기준
             }
@@ -495,6 +506,98 @@ public class MainActivity extends Activity {
                 handler.postDelayed(fetch, err == null ? OK_INTERVAL_MS : RETRY_MS);
             }
         });
+    }
+
+    /** 달력·포스트잇은 보고 있는 달과 장의 그림 주소. 이번 달은 꼬리 없음, 다른 달은 _m1·_p2, 포스트잇 2장째부터 _2. */
+    static String pageUrl(String url, int p, int off, int pg) {
+        String tail = PAGE_SUFFIX[p];
+        if (p == CAL_PAGE || p == MEMO_PAGE) {
+            if (off != 0) tail += (off > 0 ? "_p" : "_m") + Math.abs(off);
+            if (p == MEMO_PAGE && pg > 1) tail += "_" + pg;
+        }
+        return url.replace(".png", tail + ".png");
+    }
+
+    /** 달력·포스트잇의 다른 달/장을 받아서 보여 준다. 포스트잇 장이 없으면(마지막 장 다음) 1장으로. */
+    void openSub(final int p, final int off, final int pg) {
+        final String url = prefs.getString("url", DEFAULT_URL);
+        new Thread(new Runnable() {
+            public void run() {
+                Bitmap b = null;
+                int got = pg;
+                try { b = fetchBitmap(pageUrl(url, p, off, pg)); } catch (Exception e) { /* 아래에서 1장으로 */ }
+                if (b == null && pg > 1) {
+                    got = 1;
+                    try { b = fetchBitmap(pageUrl(url, p, off, 1)); } catch (Exception ignored) { }
+                }
+                final Bitmap bmp = b;
+                final int page1 = got;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (bmp == null) { right.setText(PAGE_NAME[p] + " 그림을 못 받았어요"); return; }
+                        pics[p] = bmp;
+                        monthOff = off;
+                        memoPage = page1;
+                        showPage(p);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /** 수신 서버: GET /page/cal, /next, /prev, /month/next, /month/prev, /memo/next, /light, /refresh */
+    void startServer() {
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    server = new java.net.ServerSocket();
+                    server.setReuseAddress(true); // 앱이 다시 켜질 때 포트가 아직 묶여 있어도 열리게
+                    server.bind(new java.net.InetSocketAddress(PORT));
+                    while (!server.isClosed()) {
+                        java.net.Socket c = server.accept();
+                        try {
+                            c.setSoTimeout(3000);
+                            String line = new java.io.BufferedReader(new java.io.InputStreamReader(c.getInputStream())).readLine();
+                            String[] parts = line == null ? new String[0] : line.split(" ");
+                            final String path = parts.length > 1 ? parts[1].split("\\?")[0] : "";
+                            final boolean ok = command(path, true);
+                            c.getOutputStream().write(((ok ? "HTTP/1.0 200 OK" : "HTTP/1.0 404 Not Found")
+                                    + "\r\nContent-Type: text/plain\r\n\r\n" + (ok ? "ok" : "unknown") + "\n").getBytes("UTF-8"));
+                            if (ok) handler.post(new Runnable() { public void run() { command(path, false); } });
+                        } catch (IOException ignored) {
+                        } finally { try { c.close(); } catch (IOException ignored) { } }
+                    }
+                } catch (IOException e) {
+                    final String m = e.getMessage();
+                    handler.post(new Runnable() { public void run() { right.setText("수신 서버 실패: " + m); } });
+                }
+            }
+        }).start();
+    }
+
+    /** check=true면 아는 명령인지만 본다(서버 스레드), false면 UI 스레드에서 실행. */
+    boolean command(String path, boolean check) {
+        if (path.startsWith("/page/")) {
+            String key = path.substring(6);
+            for (int i = 0; i < PAGE_KEY.length; i++) {
+                if (!PAGE_KEY[i].equals(key)) continue;
+                if (check) return true;
+                if (i == CAL_PAGE || i == MEMO_PAGE) openSub(i, 0, 1);
+                else if (available(i)) showPage(i);
+                return true;
+            }
+            return false;
+        }
+        int sub = page == MEMO_PAGE ? MEMO_PAGE : CAL_PAGE; // 달 넘기기는 보고 있는 쪽, 다른 페이지면 이번 달 달력부터
+        if (path.equals("/next")) { if (!check) step(1); }
+        else if (path.equals("/prev")) { if (!check) step(-1); }
+        else if (path.equals("/month/next")) { if (!check) openSub(sub, page == sub ? Math.min(MAX_MONTH, monthOff + 1) : 0, 1); }
+        else if (path.equals("/month/prev")) { if (!check) openSub(sub, page == sub ? Math.max(-MAX_MONTH, monthOff - 1) : 0, 1); }
+        else if (path.equals("/memo/next")) { if (!check) openSub(MEMO_PAGE, page == MEMO_PAGE ? monthOff : 0, page == MEMO_PAGE ? memoPage + 1 : 1); }
+        else if (path.equals("/light")) { if (!check) setLight(!lightOn); }
+        else if (path.equals("/refresh")) { if (!check) { handler.removeCallbacks(fetch); handler.post(fetch); } }
+        else return false;
+        return true;
     }
 
     Bitmap fetchBitmap(String url) throws IOException {

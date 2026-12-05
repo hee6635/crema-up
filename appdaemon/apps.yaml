@@ -1,5 +1,5 @@
 # AppDaemon 애드온의 apps/apps.yaml 에 추가
-# 애드온 구성(Configuration) → python_packages 에 Pillow, tzdata 추가 필요
+# 애드온 구성(Configuration) → python_packages 에 Pillow, tzdata 추가 필요 (언제쉬어 달력을 쓰면 google-auth 도)
 crema:
   module: crema
   class: Crema
@@ -18,6 +18,10 @@ crema:
   school: !secret crema_school      # 예: {"office": "X10", "code": "0000000", "grade": 1, "school_year": 2026}
   neis_key: !secret neis_key        # 나이스 인증키(무료). 빈 문자열이면 키 없이 받는다(한 번에 5줄까지)
   photos_album: !secret crema_photos_album  # 사진 액자: 구글 포토 공유 앨범 링크나 HA 폴더('/…'). 빈 문자열이면 사진 페이지 없음
+  # 언제쉬어 달력·포스트잇(이번 달 ±2개월). 쓰려면 아래 세 줄의 # 을 지운다 (secrets.yaml에 sin_household, sin_uid 먼저).
+  # sin_key: /homeassistant/firebase-sin.json   # Firebase 서비스 계정 키. www 밖에 둔다(외부에 공개되면 안 됨)
+  # sin_household: !secret sin_household       # 가족방 ID (가족방을 처음 만든 사람의 uid)
+  # sin_uid: !secret sin_uid                   # 내 uid (이 사람 근무표만 그린다)
   openrouter_key: !secret openrouter_api_key
   openrouter_models:                # 일정 합치기(글). 앞에서부터 시도, 최대 3개
     - google/gemma-4-31b-it:free

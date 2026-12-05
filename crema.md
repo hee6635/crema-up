@@ -177,6 +177,22 @@ http://192.168.50.243/local/crema.png   ← 포트 80
   - 가리는 이름: 하이클래스 응답의 이름 필드(반·담임·아이·학교·작성자), 집에 둔 이름(키즈노트 프로필, `crema_names`), "○○ 선생님", "담임 ○○", "N학년 N반", 전화번호.
 - 토큰과 쿠키는 크롬 프로필 밖으로 꺼내지 않는다(화면·파일·로그 어디에도). 스크립트는 이 저장소가 아니라 집 PC(`homelab\scripts\hiclass-*.ps1`)에 있다.
 
+### 언제쉬어 달력·포스트잇 (sin.py, 2026-12-05)
+- 언제쉬어(hee6635/sin) 가족방을 Firestore REST로 **읽기만** 한다. Firebase 서비스 계정 키(JSON)는 HA `/config/firebase-sin.json` (www 밖). 키는 저장소·채팅에 올리지 않는다.
+- 근무: `households/{hid}/schedules/{내 uid}` 의 pattern·anchor·overrides·holRest → 앱 `schShift`와 같은 계산. 내 근무만.
+  - 앱은 오늘−35일부터의 바꾼 근무(overrides)만 올리므로 그 전 날짜는 패턴대로 보인다.
+- 일정: `memos` 전부(가족에게 공유된 것만 서버에 있음), 끝낸 할 일은 뺌. 날짜 단 포스트잇(dateAuto)도 달력에.
+- 포스트잇: `board` 에서 그 달(mk) 것, 뗀 것(torn) 빼고 최근 것 먼저 4개씩 여러 장. 매달 반복 포스트잇은 앱이 그 달을 열어야 생기므로 미래 달에는 없을 수 있다.
+- 공휴일: 언제쉬어 `data/holidays.json` 을 하루 한 번 받아 `data_dir/holidays.json` 에 둔다.
+- 파일: `crema_cal.png`(이번 달) `_cal_m1/_m2/_p1/_p2`, `crema_memo.png` (+ 같은 달 꼬리, 2장째부터 `_2`…). 30분마다 다시 그린다.
+- 설정: apps.yaml 의 `sin_key`·`sin_household`·`sin_uid` (기본은 주석), python_packages 에 `google-auth`.
+
+### 수신 서버 (앱, 포트 8080)
+- 크레마 IP는 공유기에서 고정(DHCP 예약). HA `rest_command` 로 `http://크레마IP:8080/…` 을 부른다. 인증 없음 — 집 안 와이파이 전용.
+- `/page/home|kidsnote|menu|school|cal|memo|photo`, `/next`·`/prev`(페이지), `/month/next`·`/month/prev`(달력·포스트잇 달, ±2개월까지),
+  `/memo/next`(포스트잇 다음 장, 끝이면 1장), `/light`(조명 켜기/끄기), `/refresh`(그림 다시 받기).
+- 1분 뒤 홈으로 돌아가면 달·장은 이번 달 1장으로 돌아간다. 지그비 3버튼 배치는 나중에 정한다.
+
 ### PNG 내용 (crema.py)
 `crema.png` (메인, 758×1024). 위에서부터 순서대로 그린다. 날씨 아이콘은 Pillow 선으로 그린다(`draw_icon`, 폰트에 날씨 기호가 없다).
 1. 왼쪽 위는 비운다(앱의 시계 자리). 세로줄 오른쪽에 현재 기온(크게) + 아이콘, `구름많음 · 체감 0.4°`, `습도 · 바람(· 강수)`
