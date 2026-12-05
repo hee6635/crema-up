@@ -74,16 +74,19 @@ class Firestore:
 def holidays(cache_path, max_age=24 * 3600):
     """{'YYYY-MM-DD': 이름}. 하루 한 번 받아 두고, 못 받으면 받아 둔 것을 쓴다."""
     try:
-        if time.time() - os.path.getmtime(cache_path) < max_age:
-            raise FileNotFoundError  # 아직 새것 → 아래에서 파일을 읽는다
-        with urllib.request.urlopen(HOL_URL, timeout=20) as r:
-            data = r.read()
-        json.loads(data)
-        with open(cache_path + ".tmp", "wb") as f:
-            f.write(data)
-        os.replace(cache_path + ".tmp", cache_path)
-    except Exception:
-        pass
+        fresh = time.time() - os.path.getmtime(cache_path) < max_age
+    except OSError:  # 받아 둔 파일이 없다 → 받는다
+        fresh = False  # (2026-12-05 고침: 예전엔 없는 것을 '새것'으로 여겨 한 번도 받지 않았다)
+    if not fresh:
+        try:
+            with urllib.request.urlopen(HOL_URL, timeout=20) as r:
+                data = r.read()
+            json.loads(data)
+            with open(cache_path + ".tmp", "wb") as f:
+                f.write(data)
+            os.replace(cache_path + ".tmp", cache_path)
+        except Exception:
+            pass  # 못 받으면 받아 둔 것을 쓴다
     try:
         with open(cache_path, encoding="utf-8") as f:
             years = json.load(f).get("years", {})
