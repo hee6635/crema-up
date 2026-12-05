@@ -720,7 +720,18 @@ def cal_json(md_):
             "cw": cw, "gy": gy, "rh": rh, "days": days}
 
 
-def render_calendar(md_, font_path, now=None):
+MONTH_ARROWS = (590, 655, 720)  # 제목 줄 ◀ 가운데 x, 누르는 자리 경계 x, ▶ 가운데 x (앱 MONTH_X0 480 · MONTH_MID 655와 짝)
+
+
+def month_arrows(g, off, limit=2):
+    """달력 제목 오른쪽 ◀ ▶ (앱이 이 자리 탭으로 달을 넘긴다). 더 못 가는 쪽은 옅게."""
+    lx, _, rx = MONTH_ARROWS
+    cy, s = 52, 20
+    g.polygon([(lx - s, cy), (lx + s, cy - s - 2), (lx + s, cy + s + 2)], fill=BLACK if off > -limit else REST_FILL)
+    g.polygon([(rx + s, cy), (rx - s, cy - s - 2), (rx - s, cy + s + 2)], fill=BLACK if off < limit else REST_FILL)
+
+
+def render_calendar(md_, font_path, now=None, off=0):
     """달력 페이지(W×H): 언제쉬어 내 근무 + 가족 일정. md_: sin.month_data() 결과.
     쉬는 날은 칸을 칠하고 근무 글자를 검은 딱지로, 공휴일은 칸 아래쪽으로 진해지는 그라데이션 + 굵은 이름(날짜 밑),
     오늘은 굵은 테두리. 일정(메모)은 칸 맨 아래부터 쌓는다: 가장 최근에 쓴 것이 맨 아래, 새 메모가 오면 위로 밀려
@@ -731,6 +742,7 @@ def render_calendar(md_, font_path, now=None):
     g = ImageDraw.Draw(img)
     F = lambda s, b=False: font(font_path, s, b)
     y0 = page_head(g, F, f"{md_['year']}년 {md_['month']}월")
+    month_arrows(g, off)
     lead, rows, cw, gy, rh = cal_geom(md_, y0)
     for i, wd in enumerate("일월화수목금토"):
         g.text((24 + cw * i + cw / 2, y0), wd, font=F(24, True), fill=BLACK if i in (0, 6) else DARK, anchor="ma")
@@ -1302,7 +1314,7 @@ class Crema(Base):
             y, m = sin.month_add(now.year, now.month, off)
             tag = "" if off == 0 else f"_{'p' if off > 0 else 'm'}{abs(off)}"
             md_ = sin.month_data(y, m, sch, memos, board, hol)
-            save(render_calendar(md_, font_path, now), out.replace(".png", f"_cal{tag}.png"))
+            save(render_calendar(md_, font_path, now, off), out.replace(".png", f"_cal{tag}.png"))
             write_json(out.replace(".png", f"_cal{tag}.json"), cal_json(md_))
             notes = sin.board_month(board, y, m)
             pages = max(1, math.ceil(len(notes) / 4))

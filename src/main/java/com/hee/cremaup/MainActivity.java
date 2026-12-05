@@ -95,7 +95,7 @@ public class MainActivity extends Activity {
     // 서버 파일: crema.png, crema_kidsnote.png, crema_menu.png, crema_school.png, crema_cal.png, crema_memo.png, crema_photo.png(사진 액자).
     // 다른 달은 crema_cal_m1.png·_p2 처럼 꼬리가 붙고, 포스트잇 2장째부터는 crema_memo_p1_2.png 처럼 _장 번호가 붙는다.
     // 받은 적 없는 그림의 페이지는 건너뛴다.
-    // 오른쪽 버튼(오른쪽 1/3 탭)은 다음 페이지, 왼쪽 버튼(왼쪽 1/3 탭)은 이전 페이지. 1분 지나면 홈으로.
+    // 오른쪽 버튼·왼쪽으로 밀기는 다음 페이지, 왼쪽 버튼·오른쪽으로 밀기는 이전 페이지, 바닥 점 탭은 그 페이지. 1분 지나면 홈으로.
     static final String[] PAGE_SUFFIX = {"", "_kidsnote", "_menu", "_school", "_cal", "_memo", "_photo"};
     static final String[] PAGE_NAME = {"홈", "알림장", "유치원 식단", "학교", "달력", "포스트잇", "사진"};
     static final String[] PAGE_KEY = {"home", "kidsnote", "menu", "school", "cal", "memo", "photo"}; // 수신 서버 /page/이름
@@ -108,6 +108,9 @@ public class MainActivity extends Activity {
     final Bitmap[] pics = new Bitmap[PAGE_SUFFIX.length];
     int page = 0;
     float touchX, touchY;
+    boolean swiped;
+    static final float SWIPE_PX = 100; // 600px 너비 화면 기준, 이만큼 넘게 옆으로 밀면 페이지 넘기기
+    static final int HEAD_H = 100, MONTH_X0 = 480, MONTH_MID = 655; // 달력 제목 줄의 ◀ ▶ 누르는 자리(그림 좌표)
     // 메뉴(앱 업데이트·홈 지정 풀기 등)는 5초 눌러야 열린다: 실수로 열리지 않게 (2026-12-05 사용자 요청)
     static final long MENU_HOLD_MS = 5000;
     boolean menuShown;
@@ -188,18 +191,27 @@ public class MainActivity extends Activity {
                 if (r - l != or - ol || b - t != ob - ot) placeOverlay(r - l, b - t);
             }
         });
-        // 페이지 넘기기는 물리 버튼만 (2026-12-05 사용자 요청). 탭은 달력에서 날짜 보기.
+        // 화면 탭은 아무 데나 넘기지 않는다(실수 방지). 넘기기: 물리 버튼, 좌우로 밀기, 바닥 줄(점 = 그 페이지, ◀ 이전 · ▶ 다음).
+        // 달력: 날짜 칸 = 그날 내용, 제목 오른쪽 ◀ ▶ = 지난달·다음 달 (2026-12-05 사용자 요청)
         image.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, MotionEvent e) {
                 switch (e.getAction()) {
                     case MotionEvent.ACTION_DOWN:
-                        touchX = e.getX(); touchY = e.getY(); menuShown = false;
+                        touchX = e.getX(); touchY = e.getY(); menuShown = false; swiped = false;
                         handler.postDelayed(menuHold, MENU_HOLD_MS);
                         break;
                     case MotionEvent.ACTION_MOVE:
                         if (Math.abs(e.getX() - touchX) > 40 || Math.abs(e.getY() - touchY) > 40) handler.removeCallbacks(menuHold);
                         break;
-                    case MotionEvent.ACTION_UP: case MotionEvent.ACTION_CANCEL:
+                    case MotionEvent.ACTION_UP:
+                        handler.removeCallbacks(menuHold);
+                        float dx = e.getX() - touchX, dy = e.getY() - touchY;
+                        if (!menuShown && Math.abs(dx) > SWIPE_PX * v.getWidth() / 600f && Math.abs(dx) > 1.5f * Math.abs(dy)) {
+                            swiped = true; // 손 뗌이 탭(onClick)으로도 먹지 않게
+                            step(dx < 0 ? 1 : -1);
+                        }
+                        break;
+                    case MotionEvent.ACTION_CANCEL:
                         handler.removeCallbacks(menuHold);
                         break;
                 }
@@ -208,10 +220,17 @@ public class MainActivity extends Activity {
         });
         image.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                if (menuShown || page != CAL_PAGE) return; // 메뉴를 띄운 손 뗌은 날짜 누르기가 아님
+                if (menuShown || swiped) return; // 메뉴를 띄운 손 뗌·밀기는 탭이 아님
                 // 화면 좌표 → 그림 좌표 (FIT_CENTER, placeOverlay와 같은 계산)
                 float sc = Math.min(v.getWidth() / (float) IMG_W, v.getHeight() / (float) IMG_H);
-                showDay((touchX - (v.getWidth() - IMG_W * sc) / 2) / sc, (touchY - (v.getHeight() - IMG_H * sc) / 2) / sc);
+                float ix = (touchX - (v.getWidth() - IMG_W * sc) / 2) / sc, iy = (touchY - (v.getHeight() - IMG_H * sc) / 2) / sc;
+                if (iy > FOOT) { if (page != PHOTO_PAGE) footerTap(ix, sc); return; }
+                if (page != CAL_PAGE) return;
+                if (iy < HEAD_H && ix >= MONTH_X0) { // 제목 오른쪽 ◀ ▶ (crema.py render_calendar와 같은 자리)
+                    openSub(CAL_PAGE, ix < MONTH_MID ? Math.max(-MAX_MONTH, monthOff - 1) : Math.min(MAX_MONTH, monthOff + 1), 1);
+                    return;
+                }
+                showDay(ix, iy);
             }
         });
         setContentView(root);
@@ -475,8 +494,33 @@ public class MainActivity extends Activity {
     }
 
     void step(int d) {
-        showPage(neighbor(d));
+        goPage(neighbor(d));
     }
+
+    /** 페이지로 가기. 달력·포스트잇은 이번 달·1장부터 (수신 서버 /page/이름과 같다). */
+    void goPage(int p) {
+        if (p == CAL_PAGE || p == MEMO_PAGE) openSub(p, 0, 1);
+        else if (available(p)) showPage(p);
+    }
+
+    /** 바닥 줄 탭(그림 x 좌표): 점이면 그 페이지, 점들 왼쪽이면 이전, 오른쪽이면 다음. sc = 그림→화면 배율. */
+    void footerTap(float ix, float sc) {
+        java.util.List<Integer> av = new java.util.ArrayList<Integer>();
+        for (int i = 0; i < PAGE_SUFFIX.length; i++) if (available(i)) av.add(i);
+        String t = dots.getText().toString(); // "●  ○  ○" (showStatus): 점 i는 글자 3*i
+        Paint p = dots.getPaint();
+        float tw = p.measureText(t) / sc, x0 = IMG_W / 2f - tw / 2;
+        int best = -1;
+        float bd = Float.MAX_VALUE;
+        for (int i = 0; i < av.size() && 3 * i < t.length(); i++) {
+            float cx = x0 + (p.measureText(t, 0, 3 * i) + p.measureText(t, 3 * i, 3 * i + 1) / 2) / sc;
+            if (Math.abs(ix - cx) < bd) { bd = Math.abs(ix - cx); best = i; }
+        }
+        if (best >= 0 && bd < DOT_HIT) goPage(av.get(best));
+        else if (ix < x0) { if (page != 0) step(-1); }
+        else if (ix > x0 + tw) step(1);
+    }
+    static final float DOT_HIT = 28; // 점 가운데에서 이만큼(그림 px) 안이면 그 점
 
     void showPage(int p) {
         page = p;
@@ -746,8 +790,7 @@ public class MainActivity extends Activity {
             for (int i = 0; i < PAGE_KEY.length; i++) {
                 if (!PAGE_KEY[i].equals(key)) continue;
                 if (check) return true;
-                if (i == CAL_PAGE || i == MEMO_PAGE) openSub(i, 0, 1);
-                else if (available(i)) showPage(i);
+                goPage(i);
                 return true;
             }
             return false;
