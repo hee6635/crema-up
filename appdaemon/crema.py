@@ -720,15 +720,18 @@ def cal_json(md_):
             "cw": cw, "gy": gy, "rh": rh, "days": days}
 
 
-MONTH_ARROWS = (590, 655, 720)  # 제목 줄 ◀ 가운데 x, 누르는 자리 경계 x, ▶ 가운데 x (앱 MONTH_X0 480 · MONTH_MID 655와 짝)
+MONTH_ARROWS = (624, 655, 704)  # 제목 줄 ‹ 가운데 x, 누르는 자리 경계 x, › 가운데 x (앱 MONTH_X0 480 · MONTH_MID 655와 짝)
 
 
 def month_arrows(g, off, limit=2):
-    """달력 제목 오른쪽 ◀ ▶ (앱이 이 자리 탭으로 달을 넘긴다). 더 못 가는 쪽은 옅게."""
+    """달력 제목 오른쪽 ‹ › : 얇은 동그라미 안에 가는 꺾쇠 (앱이 이 자리 탭으로 달을 넘긴다). 더 못 가는 쪽은 옅게.
+    (2026-12-05 처음엔 꽉 찬 큰 삼각형이었는데 안 예쁘다고 해서 바꿈)"""
     lx, _, rx = MONTH_ARROWS
-    cy, s = 52, 20
-    g.polygon([(lx - s, cy), (lx + s, cy - s - 2), (lx + s, cy + s + 2)], fill=BLACK if off > -limit else REST_FILL)
-    g.polygon([(rx + s, cy), (rx - s, cy - s - 2), (rx - s, cy + s + 2)], fill=BLACK if off < limit else REST_FILL)
+    cy, r, s = 50, 22, 7
+    for cx, d, ok in ((lx, -1, off > -limit), (rx, 1, off < limit)):
+        c = DARK if ok else REST_FILL
+        g.ellipse([cx - r, cy - r, cx + r, cy + r], outline=c, width=2)
+        g.line([(cx - d * s / 2, cy - s * 1.3), (cx + d * s / 2 + d, cy), (cx - d * s / 2, cy + s * 1.3)], fill=c, width=3, joint="curve")
 
 
 def render_calendar(md_, font_path, now=None, off=0):
