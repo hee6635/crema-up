@@ -67,6 +67,8 @@ public class MainActivity extends Activity {
 
     final Handler handler = new Handler();
     final SimpleDateFormat timeFmt = new SimpleDateFormat("h:mm", Locale.KOREA); // 12시간제(2026-12-05 사용자 요청), 오전/오후 표시는 없음
+    final SimpleDateFormat ampmFmt = new SimpleDateFormat("a", Locale.KOREA); // "오전"/"오후"
+    static final float AMPM_SCALE = 0.4f; // 메인 시계 앞 "오후" 글씨 크기(시각 대비)
     final SimpleDateFormat dateFmt = new SimpleDateFormat("M월 d일 (E)", Locale.KOREA);
     TextView clock, date, left, dots, right, photoClock;
     View flash;
@@ -118,7 +120,7 @@ public class MainActivity extends Activity {
     final Runnable tick = new Runnable() {
         public void run() {
             Date now = new Date();
-            clock.setText(timeFmt.format(now));
+            clock.setText(mainClockText(now));
             date.setText(dateFmt.format(now));
             photoClock.setText(photoClockText(now));
             // 배터리·와이파이는 따로 리시버를 두지 않고 1분마다 현재 값만 읽는다
@@ -221,7 +223,8 @@ public class MainActivity extends Activity {
         Paint p = new Paint(clock.getPaint());
         p.setTextSize(size);
         float room = (CLOCK_W - 48) * s;
-        if (p.measureText("00:00") > room) size *= room / p.measureText("00:00");
+        float need = p.measureText("00:00") + AMPM_SCALE * p.measureText("오후 ");
+        if (need > room) size *= room / need;
         put(clock, size, ox + 24 * s, oy + CLOCK_BASE * s, ViewGroup.LayoutParams.WRAP_CONTENT, true);
         put(date, DATE_SIZE * s, ox + 26 * s, oy + DATE_BASE * s, ViewGroup.LayoutParams.WRAP_CONTENT, true);
         // 바닥 줄 아래 한 줄(가운데 높이 FOOT + 31): 왼쪽 이전 페이지, 가운데 점, 오른쪽 다음 페이지·배터리·갱신 시각
@@ -397,6 +400,14 @@ public class MainActivity extends Activity {
         if (battery >= 0) r.append(charging ? "충전 " : "").append(battery).append('%'); // '유치원 식단 ▶'과 한 줄에 들게 짧게
         if (page == 0 || fetchFailed) r.append(r.length() > 0 ? " · " : "").append(fetchMsg);
         right.setText(r.toString());
+    }
+
+    /** 메인 시계: 작게 "오후 " + 크게 "3:05" (2026-12-05 사용자 요청, 사진 페이지 시계는 "3:05"만). */
+    CharSequence mainClockText(Date now) {
+        String pre = ampmFmt.format(now) + " ";
+        android.text.SpannableString s = new android.text.SpannableString(pre + timeFmt.format(now));
+        s.setSpan(new android.text.style.RelativeSizeSpan(AMPM_SCALE), 0, pre.length(), 0);
+        return s;
     }
 
     /** 사진 페이지 구석 글씨: "11:50", 배터리가 적고 충전 중이 아니면 앞에 작게 "배터리 15%  ". */
