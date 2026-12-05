@@ -472,22 +472,21 @@ public class MainActivity extends Activity {
     }
 
     // 왼쪽 버튼: 짧게 = 이전 페이지, 길게(LONG_KEY_MS) = 메인 (2026-12-05 사용자 요청).
-    // 뗄 때 판단한다. 기기가 키 반복을 보내면 onKeyLongPress로 누르고 있는 동안 바로 간다.
+    // 크레마는 길게 누르면 시스템이 화면 새로고침에 버튼을 가져가 앱에 '뗌'이 안 온다(사용자 확인).
+    // 그래서 누른 순간부터 시간을 재서, 그 안에 안 떼면 바로 메인으로 간다.
     static final long LONG_KEY_MS = 600;
-    boolean leftLongDone;
-
-    @Override
-    public boolean onKeyLongPress(int keyCode, KeyEvent event) {
-        if (isLeftKey(keyCode)) { leftLongDone = true; backHome.run(); return true; }
-        return super.onKeyLongPress(keyCode, event);
-    }
+    boolean leftDown, leftLongDone;
+    final Runnable leftLong = new Runnable() {
+        public void run() { leftDown = false; leftLongDone = true; backHome.run(); }
+    };
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
         if (isLeftKey(keyCode)) {
-            if (leftLongDone) leftLongDone = false;
-            else if (event.getEventTime() - event.getDownTime() >= LONG_KEY_MS) backHome.run();
-            else step(-1);
+            handler.removeCallbacks(leftLong);
+            if (leftDown && !leftLongDone) step(-1);
+            leftDown = false;
+            leftLongDone = false;
             return true;
         }
         return super.onKeyUp(keyCode, event);
@@ -497,8 +496,13 @@ public class MainActivity extends Activity {
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_PAGE_UP: case KeyEvent.KEYCODE_DPAD_LEFT: case KeyEvent.KEYCODE_DPAD_UP:
-                if (event.getRepeatCount() == 0) { leftLongDone = false; event.startTracking(); }
-                return true; // 페이지 넘김은 뗄 때(onKeyUp)
+                if (event.getRepeatCount() == 0) {
+                    leftDown = true;
+                    leftLongDone = false;
+                    handler.removeCallbacks(leftLong);
+                    handler.postDelayed(leftLong, LONG_KEY_MS);
+                }
+                return true; // 짧게: 뗄 때(onKeyUp) 이전 페이지, 길게: leftLong
             case KeyEvent.KEYCODE_PAGE_DOWN: case KeyEvent.KEYCODE_DPAD_RIGHT: case KeyEvent.KEYCODE_DPAD_DOWN:
                 step(1); return true;
             default:
