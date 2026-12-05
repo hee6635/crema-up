@@ -673,6 +673,26 @@ def render_school(meals, items, font_path, now=None, foot="", pages=4):
     return img
 
 
+def cal_geom(md_, y0=108):
+    """달력 칸 자리: (앞 빈칸 수, 줄 수, 칸 너비, 칸 시작 y, 칸 높이). 앱이 누른 날짜를 찾을 때도 같은 값(cal_json)."""
+    lead = (date(md_["year"], md_["month"], 1).weekday() + 1) % 7  # 일요일 시작
+    rows = (lead + len(md_["days"]) + 6) // 7
+    gy = y0 + 38
+    return lead, rows, (W - 48) / 7, gy, (FOOT - 12 - gy) / rows
+
+
+def cal_json(md_):
+    """앱의 날짜 누르기용: 칸 자리 + 날마다 근무·공휴일·일정 전부(달력 칸에선 잘린 것까지)."""
+    lead, rows, cw, gy, rh = cal_geom(md_)
+    days = {}
+    for d, i in md_["days"].items():
+        t = md_["types"].get(i["shift"]) or {}
+        days[str(d.day)] = {"shift": i["shift"], "name": t.get("name") or i["shift"], "rest": i["rest"],
+                            "hol": i["hol"], "events": i["events"]}
+    return {"year": md_["year"], "month": md_["month"], "x": 24, "lead": lead, "rows": rows,
+            "cw": cw, "gy": gy, "rh": rh, "days": days}
+
+
 def render_calendar(md_, font_path, now=None):
     """달력 페이지(W×H): 언제쉬어 내 근무 + 가족 일정. md_: sin.month_data() 결과.
     쉬는 날은 칸을 칠하고 근무 글자를 검은 딱지로, 오늘은 굵은 테두리. 칸에 안 들어가는 일정은 '+N'."""
@@ -682,14 +702,9 @@ def render_calendar(md_, font_path, now=None):
     g = ImageDraw.Draw(img)
     F = lambda s, b=False: font(font_path, s, b)
     y0 = page_head(g, F, f"{md_['year']}년 {md_['month']}월")
-    first = date(md_["year"], md_["month"], 1)
-    lead = (first.weekday() + 1) % 7  # 일요일 시작
-    rows = (lead + len(md_["days"]) + 6) // 7
-    cw = (W - 48) / 7
+    lead, rows, cw, gy, rh = cal_geom(md_, y0)
     for i, wd in enumerate("일월화수목금토"):
         g.text((24 + cw * i + cw / 2, y0), wd, font=F(24, True), fill=BLACK if i in (0, 6) else DARK, anchor="ma")
-    gy = y0 + 38
-    rh = (FOOT - 12 - gy) / rows
     ev_f, line = F(19), 25
     for d, info in md_["days"].items():
         n = lead + d.day - 1
@@ -1232,8 +1247,9 @@ class Crema(Base):
         for off in range(-2, 3):
             y, m = sin.month_add(now.year, now.month, off)
             tag = "" if off == 0 else f"_{'p' if off > 0 else 'm'}{abs(off)}"
-            save(render_calendar(sin.month_data(y, m, sch, memos, board, hol), font_path, now),
-                 out.replace(".png", f"_cal{tag}.png"))
+            md_ = sin.month_data(y, m, sch, memos, board, hol)
+            save(render_calendar(md_, font_path, now), out.replace(".png", f"_cal{tag}.png"))
+            write_json(out.replace(".png", f"_cal{tag}.json"), cal_json(md_))
             notes = sin.board_month(board, y, m)
             pages = max(1, math.ceil(len(notes) / 4))
             name = lambda p: out.replace(".png", f"_memo{tag}" + ("" if p == 1 else f"_{p}") + ".png")

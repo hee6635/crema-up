@@ -107,7 +107,7 @@ public class MainActivity extends Activity {
     static final int PHOTO_PAGE = 6; // PAGE_SUFFIX의 "_photo"
     final Bitmap[] pics = new Bitmap[PAGE_SUFFIX.length];
     int page = 0;
-    float touchX;
+    float touchX, touchY;
     static final long LIGHT_MS = 60 * 1000L;
     // 크레마 프런트라이트는 창 밝기(screenBrightness)를 따라오지 않는다. sysfs 백라이트(권한 666, 0~160)에 직접 쓴다.
     static final String BACKLIGHT = "/sys/class/backlight/pwm-backlight.0/brightness";
@@ -185,18 +185,19 @@ public class MainActivity extends Activity {
         image.setOnLongClickListener(new View.OnLongClickListener() {
             public boolean onLongClick(View v) { showMenu(); return true; }
         });
-        // 물리 버튼이 안 먹을 때를 대비해 화면 왼쪽/오른쪽 1/3 탭도 같은 동작
+        // 페이지 넘기기는 물리 버튼만 (2026-12-05 사용자 요청). 탭은 달력에서 날짜 보기.
         image.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, MotionEvent e) {
-                if (e.getAction() == MotionEvent.ACTION_DOWN) touchX = e.getX();
+                if (e.getAction() == MotionEvent.ACTION_DOWN) { touchX = e.getX(); touchY = e.getY(); }
                 return false;
             }
         });
         image.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                float w = v.getWidth();
-                if (touchX < w / 3) step(-1);
-                else if (touchX > w * 2 / 3) step(1);
+                if (page != CAL_PAGE) return;
+                // 화면 좌표 → 그림 좌표 (FIT_CENTER, placeOverlay와 같은 계산)
+                float sc = Math.min(v.getWidth() / (float) IMG_W, v.getHeight() / (float) IMG_H);
+                showDay((touchX - (v.getWidth() - IMG_W * sc) / 2) / sc, (touchY - (v.getHeight() - IMG_H * sc) / 2) / sc);
             }
         });
         setContentView(root);
@@ -631,6 +632,62 @@ public class MainActivity extends Activity {
                 });
             }
         }).start();
+    }
+
+    /** 달력에서 누른 칸의 날짜 내용을 창으로. 서버의 crema_cal{꼬리}.json (칸 자리 + 날마다 근무·일정 전부). */
+    void showDay(final float ix, final float iy) {
+        final String url = pageUrl(prefs.getString("url", DEFAULT_URL), CAL_PAGE, monthOff, 1).replace(".png", ".json");
+        new Thread(new Runnable() {
+            public void run() {
+                String title = null, body = null;
+                try {
+                    org.json.JSONObject j = new org.json.JSONObject(fetchText(url));
+                    int col = (int) Math.floor((ix - j.getDouble("x")) / j.getDouble("cw"));
+                    int row = (int) Math.floor((iy - j.getDouble("gy")) / j.getDouble("rh"));
+                    int day = row * 7 + col - j.getInt("lead") + 1;
+                    org.json.JSONObject d = col < 0 || col > 6 || row < 0 ? null : j.getJSONObject("days").optJSONObject(String.valueOf(day));
+                    if (d == null) return; // 칸 밖(머리·빈칸)
+                    String[] wd = {"일", "월", "화", "수", "목", "금", "토"};
+                    StringBuilder b = new StringBuilder();
+                    if (d.optString("hol").length() > 0) b.append("공휴일: ").append(d.optString("hol")).append('\n');
+                    org.json.JSONArray ev = d.optJSONArray("events");
+                    for (int i = 0; ev != null && i < ev.length(); i++) b.append("• ").append(ev.optString(i)).append('\n');
+                    if (b.length() == 0) b.append("일정 없음");
+                    title = j.getInt("month") + "월 " + day + "일 (" + wd[(day - 1 + j.getInt("lead")) % 7] + ")"
+                            + (d.optString("name").length() > 0 ? " · " + d.optString("name") : "");
+                    body = b.toString().trim();
+                } catch (Exception e) {
+                    title = "날짜 내용을 못 받았어요";
+                    body = e.getClass().getSimpleName() + ": " + e.getMessage();
+                }
+                final String t = title, m = body;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        final AlertDialog dlg = new AlertDialog.Builder(MainActivity.this).setTitle(t).setMessage(m).show();
+                        dlg.setCanceledOnTouchOutside(true);
+                        handler.postDelayed(new Runnable() { public void run() { if (dlg.isShowing()) dlg.dismiss(); } }, DAY_MS);
+                    }
+                });
+            }
+        }).start();
+    }
+    static final long DAY_MS = 15 * 1000L; // 날짜 창이 저절로 닫히는 시간
+
+    static String fetchText(String url) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url + "?t=" + System.currentTimeMillis()).openConnection();
+        try {
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(15000);
+            c.setUseCaches(false);
+            if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
+            InputStream in = c.getInputStream();
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            try {
+                byte[] buf = new byte[8192];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            } finally { in.close(); }
+            return out.toString("UTF-8");
+        } finally { c.disconnect(); }
     }
 
     /** 수신 서버: GET /page/cal, /next, /prev, /month/next, /month/prev, /memo/next, /light, /refresh */
