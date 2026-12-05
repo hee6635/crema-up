@@ -66,7 +66,7 @@ public class MainActivity extends Activity {
     static final int DARK = Color.rgb(51, 51, 51);
 
     final Handler handler = new Handler();
-    final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.KOREA);
+    final SimpleDateFormat timeFmt = new SimpleDateFormat("h:mm", Locale.KOREA); // 12시간제(2026-12-05 사용자 요청), 오전/오후 표시는 없음
     final SimpleDateFormat dateFmt = new SimpleDateFormat("M월 d일 (E)", Locale.KOREA);
     TextView clock, date, left, dots, right, photoClock;
     View flash;
