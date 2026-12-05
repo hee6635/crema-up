@@ -104,7 +104,11 @@ public class MainActivity extends Activity {
     static final int PORT = 8080; // HA(rest_command)·지그비 버튼이 부르는 수신 서버. 집 안 와이파이에서만 쓴다.
     java.net.ServerSocket server;
     static final long BACK_HOME_MS = 60 * 1000L;
+    static final long CAL_HOME_MS = 3 * 60 * 1000L; // 달력은 오래 보니 3분 뒤에 메인으로 (2026-12-05 사용자 요청)
     static final int PHOTO_PAGE = 6; // PAGE_SUFFIX의 "_photo"
+    // 사진: 서버가 30분마다 다음 사진 PHOTO_COUNT장(crema_photo.png, _photo_2 …)을 그려 둔다. 탭·오른쪽 버튼으로 다음 장.
+    static final int PHOTO_COUNT = 5;
+    int photoIdx = 1;
     final Bitmap[] pics = new Bitmap[PAGE_SUFFIX.length];
     int page = 0;
     float touchX, touchY;
@@ -224,7 +228,8 @@ public class MainActivity extends Activity {
                 // 화면 좌표 → 그림 좌표 (FIT_CENTER, placeOverlay와 같은 계산)
                 float sc = Math.min(v.getWidth() / (float) IMG_W, v.getHeight() / (float) IMG_H);
                 float ix = (touchX - (v.getWidth() - IMG_W * sc) / 2) / sc, iy = (touchY - (v.getHeight() - IMG_H * sc) / 2) / sc;
-                if (iy > FOOT) { if (page != PHOTO_PAGE) footerTap(ix, sc); return; }
+                if (page == PHOTO_PAGE) { nextPhoto(ix < IMG_W / 2f ? -1 : 1); return; } // 사진: 왼쪽 탭 = 이전 사진, 오른쪽 탭 = 다음 사진
+                if (iy > FOOT) { footerTap(ix, sc); return; }
                 if (page != CAL_PAGE) return;
                 if (iy < HEAD_H && ix >= MONTH_X0) { // 제목 오른쪽 ◀ ▶ (crema.py render_calendar와 같은 자리)
                     openSub(CAL_PAGE, ix < MONTH_MID ? Math.max(-MAX_MONTH, monthOff - 1) : Math.min(MAX_MONTH, monthOff + 1), 1);
@@ -541,7 +546,7 @@ public class MainActivity extends Activity {
         shownPhoto = photo ? pics[p] : null;
         handler.removeCallbacks(backHome);
         // 사진 페이지는 액자로 두는 곳이라 메인으로 돌아가지 않는다
-        if (p != 0 && p != PHOTO_PAGE) handler.postDelayed(backHome, BACK_HOME_MS);
+        if (p != 0 && p != PHOTO_PAGE) handler.postDelayed(backHome, p == CAL_PAGE ? CAL_HOME_MS : BACK_HOME_MS);
         showStatus();
     }
 
@@ -620,7 +625,8 @@ public class MainActivity extends Activity {
                 }
                 return true; // 짧게: 뗄 때(onKeyUp) 이전 페이지, 길게: leftLong
             case KeyEvent.KEYCODE_PAGE_DOWN: case KeyEvent.KEYCODE_DPAD_RIGHT: case KeyEvent.KEYCODE_DPAD_DOWN:
-                step(1); return true;
+                if (page == PHOTO_PAGE) nextPhoto(1); else step(1); // 사진에선 다음 사진 (나가기는 왼쪽 버튼·밀기)
+                return true;
             default:
                 // 모르는 키는 오른쪽 아래에 코드를 띄워 확인 (다음 상태 갱신 때 지워진다)
                 right.setText("키 코드 " + keyCode + " (" + KeyEvent.keyCodeToString(keyCode) + ")");
@@ -646,6 +652,7 @@ public class MainActivity extends Activity {
                 updateCode = code;
                 String now = timeFmt.format(new Date());
                 for (int i = 0; i < got.length; i++) if (got[i] != null) pics[i] = got[i]; // 실패하면 이전 그림 유지
+                if (got[PHOTO_PAGE] != null) photoIdx = 1; // 사진은 새로 그린 첫 장부터
                 fetchFailed = err != null;
                 fetchMsg = err == null ? now : "실패 " + now + " · " + err;
                 showPage(available(page) ? page : 0);
@@ -663,6 +670,33 @@ public class MainActivity extends Activity {
             if (p == MEMO_PAGE && pg > 1) tail += "_" + pg;
         }
         return url.replace(".png", tail + ".png");
+    }
+
+    /** 사진 페이지 d = 1: 다음 장, -1: 이전 장 (서버의 crema_photo_N.png, 끝에서 돌아감). 없으면(서버가 덜 그렸으면) 첫 장으로. */
+    void nextPhoto(int d) {
+        final int want = (photoIdx - 1 + d + PHOTO_COUNT) % PHOTO_COUNT + 1;
+        final String base = prefs.getString("url", DEFAULT_URL).replace(".png", PAGE_SUFFIX[PHOTO_PAGE]);
+        new Thread(new Runnable() {
+            public void run() {
+                Bitmap b = null;
+                int got = want;
+                try { b = fetchBitmap(base + (want == 1 ? "" : "_" + want) + ".png"); } catch (Exception ignored) { }
+                if (b == null && want != 1) {
+                    got = 1;
+                    try { b = fetchBitmap(base + ".png"); } catch (Exception ignored) { }
+                }
+                final Bitmap bmp = b;
+                final int idx = got;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (bmp == null || page != PHOTO_PAGE) return;
+                        pics[PHOTO_PAGE] = bmp;
+                        photoIdx = idx;
+                        showPage(PHOTO_PAGE); // 사진이 바뀌었으니 잔상 지우기(deghost)도 한다
+                    }
+                });
+            }
+        }).start();
     }
 
     /** 달력·포스트잇의 다른 달/장을 받아서 보여 준다. 포스트잇 장이 없으면(마지막 장 다음) 1장으로. */

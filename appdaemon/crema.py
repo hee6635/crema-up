@@ -41,7 +41,13 @@ HF = H
 FOOT = H - 62  # 바닥 줄. 이 아래는 앱이 페이지 점·배터리·이전/다음 이름을 얹는 자리다.
 CLOCK_W = 372  # 메인 왼쪽 위 시계 자리 너비(앱이 그린다). 여기에 세로줄을 긋고 오른쪽에 날씨를 그린다.
 PAGE_NAMES = ["홈", "알림장", "유치원 식단", "학교", "달력", "포스트잇", "사진"]  # 앱의 페이지 순서와 같다
-PHOTO_LIST_HOURS = 24  # 공유 앨범 사진 목록을 다시 읽는 간격(이어 받기로 수천 장이라 하루 한 번. 사진은 그릴 때마다 한 장)
+PHOTO_LIST_HOURS = 24  # 공유 앨범 사진 목록을 다시 읽는 간격(이어 받기로 수천 장이라 하루 한 번)
+PHOTO_COUNT = 5  # 그릴 때마다(30분) 다음 사진 몇 장: crema_photo.png, _photo_2.png … (앱이 탭·오른쪽 버튼으로 넘긴다)
+
+
+def photo_name(out, k):
+    """사진 액자 k번째 그림 파일: 1은 out(crema_photo.png), 2부터 crema_photo_2.png …"""
+    return out if k == 1 else out.replace(".png", f"_{k}.png")
 # 전자잉크에서 연한 회색은 묻힌다. 보조 글씨도 #555(85) 정도로 진하게.
 BLACK, DARK, GRAY, WHITE = 0, 60, 85, 255
 ARCHIVE = "/homeassistant/.storage/kr_kidsnote_kit/archive"
@@ -1529,8 +1535,9 @@ class Crema(Base):
         목록은 PHOTO_LIST_HOURS마다 다시 읽는다. 실패하면 지난번 그림이 그대로 남는다."""
         src = self.photo_src()
         if not src:
-            if os.path.exists(out):
-                os.remove(out)  # 설정을 빼면 페이지도 없앤다
+            for k in range(1, PHOTO_COUNT + 1):
+                if os.path.exists(photo_name(out, k)):
+                    os.remove(photo_name(out, k))  # 설정을 빼면 페이지도 없앤다
             return
         if self._photo_thread and self._photo_thread.is_alive():
             return
@@ -1550,7 +1557,7 @@ class Crema(Base):
             write_json(list_path, {"src": tag, "listed": time.time(), "items": items})
             return items
 
-        def show(items):
+        def show(items, dest):
             st = newsletter.load_json(path) or {}
             if st.get("src") != tag:
                 st = {}
@@ -1558,21 +1565,25 @@ class Crema(Base):
             order = [urls[k] for k in st.get("order") or [] if isinstance(k, int) and k < len(urls)]
             picks, turn = photos.next_photos({**st, "order": order}, items)
             imgs = [photos.open_photo(p, W * 2, H * 2) for p in picks]
-            save(photos.render_photo(imgs, W, H), out)  # 화면 전체(앱이 사진 페이지의 바닥 줄을 숨긴다)
+            save(photos.render_photo(imgs, W, H), dest)  # 화면 전체(앱이 사진 페이지의 바닥 줄을 숨긴다)
             index = {u: k for k, u in enumerate(urls)}
             write_json(path, {"src": tag, "order": [index[u] for u in turn["order"]],
                               "i": turn["i"], "single": turn.get("single")})
+
+        def show_all(items):
+            for k in range(1, PHOTO_COUNT + 1):  # 앱이 탭·오른쪽 버튼으로 다음 장을 보여 준다
+                show(items, photo_name(out, k))
 
         def work():
             try:
                 lst = newsletter.load_json(list_path) or {}
                 items = lst.get("items") if lst.get("src") == tag else None
                 if items:
-                    show(items)  # 있는 목록으로 먼저 그리고, 오래됐으면 그다음에 다시 읽는다(수 분 걸림)
+                    show_all(items)  # 있는 목록으로 먼저 그리고, 오래됐으면 그다음에 다시 읽는다(수 분 걸림)
                 if not items or time.time() - float(lst.get("listed") or 0) > PHOTO_LIST_HOURS * 3600:
                     fresh = relist()
                     if fresh and not items:
-                        show(fresh)
+                        show_all(fresh)
             except Exception as e:  # 주소가 들어 있을 수 있는 원문 대신 종류만 적는다
                 self.log(f"사진 액자 실패 (30분 뒤 다시): {type(e).__name__} {str(e)[:60]}", level="WARNING")
 
