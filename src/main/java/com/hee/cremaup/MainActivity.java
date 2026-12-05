@@ -108,6 +108,12 @@ public class MainActivity extends Activity {
     final Bitmap[] pics = new Bitmap[PAGE_SUFFIX.length];
     int page = 0;
     float touchX, touchY;
+    // 메뉴(앱 업데이트·홈 지정 풀기 등)는 5초 눌러야 열린다: 실수로 열리지 않게 (2026-12-05 사용자 요청)
+    static final long MENU_HOLD_MS = 5000;
+    boolean menuShown;
+    final Runnable menuHold = new Runnable() {
+        public void run() { menuShown = true; showMenu(); }
+    };
     static final long LIGHT_MS = 60 * 1000L;
     // 크레마 프런트라이트는 창 밝기(screenBrightness)를 따라오지 않는다. sysfs 백라이트(권한 666, 0~160)에 직접 쓴다.
     static final String BACKLIGHT = "/sys/class/backlight/pwm-backlight.0/brightness";
@@ -182,19 +188,27 @@ public class MainActivity extends Activity {
                 if (r - l != or - ol || b - t != ob - ot) placeOverlay(r - l, b - t);
             }
         });
-        image.setOnLongClickListener(new View.OnLongClickListener() {
-            public boolean onLongClick(View v) { showMenu(); return true; }
-        });
         // 페이지 넘기기는 물리 버튼만 (2026-12-05 사용자 요청). 탭은 달력에서 날짜 보기.
         image.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, MotionEvent e) {
-                if (e.getAction() == MotionEvent.ACTION_DOWN) { touchX = e.getX(); touchY = e.getY(); }
+                switch (e.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        touchX = e.getX(); touchY = e.getY(); menuShown = false;
+                        handler.postDelayed(menuHold, MENU_HOLD_MS);
+                        break;
+                    case MotionEvent.ACTION_MOVE:
+                        if (Math.abs(e.getX() - touchX) > 40 || Math.abs(e.getY() - touchY) > 40) handler.removeCallbacks(menuHold);
+                        break;
+                    case MotionEvent.ACTION_UP: case MotionEvent.ACTION_CANCEL:
+                        handler.removeCallbacks(menuHold);
+                        break;
+                }
                 return false;
             }
         });
         image.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                if (page != CAL_PAGE) return;
+                if (menuShown || page != CAL_PAGE) return; // 메뉴를 띄운 손 뗌은 날짜 누르기가 아님
                 // 화면 좌표 → 그림 좌표 (FIT_CENTER, placeOverlay와 같은 계산)
                 float sc = Math.min(v.getWidth() / (float) IMG_W, v.getHeight() / (float) IMG_H);
                 showDay((touchX - (v.getWidth() - IMG_W * sc) / 2) / sc, (touchY - (v.getHeight() - IMG_H * sc) / 2) / sc);
@@ -425,7 +439,7 @@ public class MainActivity extends Activity {
         dots.setText(d.toString());
         left.setText(page == 0 ? "" : "◀ " + PAGE_NAME[neighbor(-1)]);
         StringBuilder r = new StringBuilder();
-        if (updateCode > currentCode()) r.append("업데이트 있음 (길게 눌러 설치) · ");
+        if (updateCode > currentCode()) r.append("업데이트 있음 (5초 눌러 설치) · ");
         if (wifi == -1) r.append("와이파이 끊김 · ");
         if (page != 0) r.append(PAGE_NAME[neighbor(1)]).append(" ▶ · ");
         if (battery >= 0) r.append(charging ? "충전 " : "").append(battery).append('%'); // '유치원 식단 ▶'과 한 줄에 들게 짧게
@@ -770,7 +784,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    // 홈 화면으로 쓰면 뒤로가기로 나갈 곳이 없으므로 무시. 나가기는 길게 눌러 메뉴에서.
+    // 홈 화면으로 쓰면 뒤로가기로 나갈 곳이 없으므로 무시. 나가기는 5초 눌러 메뉴에서.
     @Override
     public void onBackPressed() { }
 
