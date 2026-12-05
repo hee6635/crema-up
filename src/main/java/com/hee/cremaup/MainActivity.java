@@ -262,8 +262,27 @@ public class MainActivity extends Activity {
         t.setLayoutParams(lp);
     }
 
+    // 크레마는 왼쪽 버튼을 길게 누르면 시스템이 화면 새로고침을 하며 "refresh_screen" 방송을 보낸다(PC에서 확인, 2026-12-05).
+    // 앱이 떠 있는 동안만 들어서 메인으로 간다. 새로고침 자체는 시스템이 그대로 한다.
+    final android.content.BroadcastReceiver refreshReceiver = new android.content.BroadcastReceiver() {
+        public void onReceive(android.content.Context c, Intent i) {
+            logKey("REFRESH_SCREEN → 메인");
+            backHome.run();
+        }
+    };
+
     @Override
-    protected void onResume() { super.onResume(); visible = true; }
+    protected void onResume() {
+        super.onResume();
+        visible = true;
+        registerReceiver(refreshReceiver, new IntentFilter("refresh_screen"));
+    }
+
+    @Override
+    protected void onPause() {
+        unregisterReceiver(refreshReceiver);
+        super.onPause();
+    }
 
     @Override
     protected void onStop() { visible = false; super.onStop(); }
