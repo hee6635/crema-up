@@ -13,7 +13,9 @@ import urllib.error
 import urllib.request
 from datetime import date, timedelta
 
-HOL_URL = "https://raw.githubusercontent.com/hee6635/sin/HEAD/data/holidays.json"
+HOL_URL = "https://raw.githubusercontent.com/hee6635/sin/HEAD/data/holidays.json"  # 출처: 한국천문연구원 특일 정보
+# 특일 정보의 공식 이름 → 달력에 보일 이름 (2026-12-05 사용자 요청). '대체공휴일(기독탄신일)'처럼 안에 든 것도 바꾼다.
+HOL_ALIAS = {"기독탄신일": "성탄절"}
 NONE_K = "_"  # 언제쉬어의 "근무 없음" 저장 글자 (달력엔 안 보이고 쉬는 날로 센다)
 FS = "https://firestore.googleapis.com/v1/projects/{p}/databases/(default)/documents/"
 
@@ -92,7 +94,13 @@ def holidays(cache_path, max_age=24 * 3600):
             years = json.load(f).get("years", {})
     except Exception:
         return {}
-    return {k: v for y in years.values() for k, v in y.items()}
+    return {k: hol_name(v) for y in years.values() for k, v in y.items()}
+
+
+def hol_name(name):
+    for a, b in HOL_ALIAS.items():
+        name = name.replace(a, b)
+    return name
 
 
 # ---------- 근무 계산 (언제쉬어 app.js schShift와 같다) ----------
@@ -202,4 +210,6 @@ if __name__ == "__main__":  # 시험: python3 sin.py
     assert [note_title(n) for n in board_month(board, 2026, 12)] == ["장보기"]
     assert note_lines(board[0]) == [("우유", False), ("계란", True)]
     assert month_add(2026, 12, 1) == (2027, 1) and month_add(2026, 1, -2) == (2025, 11)
+    assert hol_name("기독탄신일") == "성탄절" and hol_name("대체공휴일(기독탄신일)") == "대체공휴일(성탄절)"
+    assert hol_name("설날") == "설날"
     print("ok")

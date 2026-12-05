@@ -673,6 +673,18 @@ def render_school(meals, items, font_path, now=None, foot="", pages=4):
     return img
 
 
+REST_FILL = 225  # 쉬는 날 칸 바탕(평평한 회색)
+HOL_SHADE = 75   # 공휴일 칸: 위(바탕색)에서 맨 아래까지 이만큼 어두워진다 (2026-12-05 사용자 요청: 명절이 구분되게)
+
+
+def hol_fill(w, h, base):
+    """공휴일 칸 바탕(w×h): 글자가 있는 위쪽은 base 그대로, 아래로 갈수록 진해지는 그라데이션.
+    전자잉크는 16단계 회색이라 그대로 두면 계단이 지므로 사진처럼 오차 확산한다."""
+    col = Image.new("L", (1, h))
+    col.putdata([round(base - HOL_SHADE * (y / max(1, h - 1)) ** 1.6) for y in range(h)])
+    return photos.dither(col.resize((w, h)))
+
+
 def cal_geom(md_, y0=108):
     """달력 칸 자리: (앞 빈칸 수, 줄 수, 칸 너비, 칸 시작 y, 칸 높이). 앱이 누른 날짜를 찾을 때도 같은 값(cal_json)."""
     lead = (date(md_["year"], md_["month"], 1).weekday() + 1) % 7  # 일요일 시작
@@ -695,7 +707,8 @@ def cal_json(md_):
 
 def render_calendar(md_, font_path, now=None):
     """달력 페이지(W×H): 언제쉬어 내 근무 + 가족 일정. md_: sin.month_data() 결과.
-    쉬는 날은 칸을 칠하고 근무 글자를 검은 딱지로, 오늘은 굵은 테두리. 칸에 안 들어가는 일정은 '+N'."""
+    쉬는 날은 칸을 칠하고 근무 글자를 검은 딱지로, 공휴일은 칸 아래쪽으로 진해지는 그라데이션 + 굵은 이름,
+    오늘은 굵은 테두리. 칸에 안 들어가는 일정은 '+N'."""
     now = now or datetime.now(TZ)
     today = now.date()
     img = Image.new("L", (W, H), WHITE)
@@ -710,8 +723,11 @@ def render_calendar(md_, font_path, now=None):
         n = lead + d.day - 1
         x0, top = 24 + cw * (n % 7), gy + rh * (n // 7)
         x1, bot = x0 + cw, top + rh
-        if info["rest"]:
-            g.rectangle([x0, top, x1, bot], fill=225)
+        if info["hol"]:  # 쉬는 날이기도 하면 회색에서 시작한다
+            img.paste(hol_fill(round(x1) - round(x0) + 1, round(bot) - round(top) + 1, REST_FILL if info["rest"] else WHITE),
+                      (round(x0), round(top)))
+        elif info["rest"]:
+            g.rectangle([x0, top, x1, bot], fill=REST_FILL)
         g.rectangle([x0, top, x1, bot], outline=GRAY, width=1)
         if d == today:
             g.rectangle([x0 + 2, top + 2, x1 - 2, bot - 2], outline=BLACK, width=5)
@@ -730,51 +746,101 @@ def render_calendar(md_, font_path, now=None):
                 g.text((cx + 18 - tw / 2, cy), k, font=f, fill=WHITE, anchor="mm")
             else:
                 g.text((cx + 18, cy), k, font=f, fill=BLACK, anchor="rm")
-        texts = ([info["hol"]] if info["hol"] else []) + info["events"]
+        # '대체공휴일(설날)'은 칸에 안 들어가서 '대체휴일'로 (날짜 누르면 뜨는 창엔 전체 이름)
+        hol = "대체휴일" if info["hol"].startswith("대체공휴일") else info["hol"]
+        texts = ([hol] if hol else []) + info["events"]
         room = max(0, int((bot - top - 50) // line))
         for j, t in enumerate(texts[:room]):
+            f = F(19, True) if info["hol"] and j == 0 else ev_f  # 공휴일 이름은 굵게
             if j == room - 1 and len(texts) > room:
-                t = f"+{len(texts) - j}"
-            g.text((x0 + 6, top + 48 + j * line), fit(g, t, ev_f, cw - 10), font=ev_f, fill=BLACK)
+                t, f = f"+{len(texts) - j}", ev_f
+            g.text((x0 + 6, top + 48 + j * line), fit(g, t, f, cw - 10), font=f, fill=BLACK)
     footer(g, F)
     return img
 
 
-def render_board(notes, title, page, pages, font_path):
-    """포스트잇 페이지(W×H): 한 장에 4개(2×2). notes: 이 페이지 몫 (sin.board_month 순서)."""
+# 포스트잇 페이지는 채팅처럼: 가장 최근 것이 맨 아래, 새 글이 오면 예전 것이 위로 밀려 올라간다 (2026-12-05 사용자 요청).
+# 넓은 카드 한 줄에 하나, 글 길이만큼 높이. 위에 안 들어가는 예전 것은 다음 장으로.
+NOTE_X0, NOTE_X1 = 24, W - 30   # 카드 좌우 (오른쪽 6은 그림자)
+NOTE_GAP, NOTE_MAX_LINES = 18, 6  # 카드 사이, 카드 하나에 보일 본문 줄 수(넘치면 '…')
+NOTE_TOP, NOTE_BOTTOM = 118, FOOT - 16  # 카드가 들어가는 높이 (제목 줄 아래 ~ 바닥 줄 위)
+
+
+def board_layout(g, F, n):
+    """포스트잇 한 장 → (제목 줄 [글], 본문 줄 [(글, 끝냄, 할 일 첫 줄인지)], 카드 높이)."""
+    hf, bf, lh = F(30, True), F(28), 40
+    inner = NOTE_X1 - NOTE_X0 - 36
+    is_list = n.get("type") == "list"
+    ind = 36 if is_list else 0  # 할 일 칸 자리 (글꼴에 ☐☑가 없어서 직접 그린다)
+    heads = wrap(g, sin.note_title(n), hf, inner)[:2] if is_list or n.get("title") else []
+    body = []
+    for text, done in sin.note_lines(n):
+        for j, part in enumerate(wrap(g, text, bf, inner - ind) or [""]):
+            body.append((part, done, j == 0))
+    while body and not body[-1][0].strip():  # 끝의 빈 줄
+        body.pop()
+    if len(body) > NOTE_MAX_LINES:
+        body = body[:NOTE_MAX_LINES - 1] + [("…", False, False)]
+    h = 16 + len(heads) * (lh + 2) + (4 if heads else 0) + len(body) * lh + 40  # 40: 아래 이름·날짜 줄
+    return heads, body, max(h, 96)
+
+
+def board_pages(notes, font_path):
+    """그 달 포스트잇(최근 것 먼저)을 장으로 나눈다: 1장은 최근 것부터 아래에서 위로 들어가는 만큼, 2장은 그다음 예전 것들."""
+    g = ImageDraw.Draw(Image.new("L", (1, 1)))
+    F = lambda s, b=False: font(font_path, s, b)
+    room = NOTE_BOTTOM - NOTE_TOP
+    pages, cur, used = [], [], 0
+    for n in notes:
+        h = min(board_layout(g, F, n)[2], room)
+        if cur and used + NOTE_GAP + h > room:
+            pages.append(cur)
+            cur, used = [], 0
+        used += (NOTE_GAP if cur else 0) + h
+        cur.append(n)
+    return pages + [cur] if cur or not pages else pages
+
+
+def note_when(n, now):
+    """포스트잇 붙인 때: '오늘 오후 3:05', '어제', '12월 3일'. 모르면 ''."""
+    t = n.get("t")
+    if not isinstance(t, (int, float)) or t <= 0:
+        return ""
+    dt = datetime.fromtimestamp(t / 1000, TZ)
+    if dt.date() == now.date():
+        return f"오늘 {'오전' if dt.hour < 12 else '오후'} {dt.hour % 12 or 12}:{dt.minute:02d}"
+    if dt.date() == now.date() - timedelta(days=1):
+        return "어제"
+    return f"{dt.month}월 {dt.day}일"
+
+
+def render_board(notes, title, page, pages, font_path, now=None):
+    """포스트잇 페이지(W×H). notes: 이 장 몫, 최근 것 먼저(board_pages). 맨 아래부터 위로 쌓는다."""
+    now = now or datetime.now(TZ)
     img = Image.new("L", (W, H), WHITE)
     g = ImageDraw.Draw(img)
     F = lambda s, b=False: font(font_path, s, b)
-    y0 = page_head(g, F, title, page, pages) + 10
+    page_head(g, F, title, page, pages)
     if not notes:
-        g.text((W / 2, (y0 + FOOT) / 2), "이 달 포스트잇이 없어요", font=F(32), fill=GRAY, anchor="mm")
-    gap = 24
-    pw, ph = (W - 48 - gap) / 2, (FOOT - 20 - y0 - gap) / 2
+        g.text((W / 2, (NOTE_TOP + FOOT) / 2), "이 달 포스트잇이 없어요", font=F(32), fill=GRAY, anchor="mm")
     hf, bf, lh = F(30, True), F(28), 40
-    for i, n in enumerate(notes[:4]):
-        x0, top = 24 + (pw + gap) * (i % 2), y0 + (ph + gap) * (i // 2)
-        x1, bot = x0 + pw, top + ph
+    x0, x1, bot = NOTE_X0, NOTE_X1, NOTE_BOTTOM
+    for n in notes:
+        heads, body, h = board_layout(g, F, n)
+        top = bot - h
+        if top < NOTE_TOP:  # board_pages가 나눈 몫이면 생기지 않는다
+            break
         g.rectangle([x0 + 6, top + 6, x1 + 6, bot + 6], fill=GRAY)  # 그림자
         g.rectangle([x0, top, x1, bot], fill=WHITE, outline=BLACK, width=3)
-        y, inner = top + 16, pw - 36
-        lines = sin.note_lines(n)
-        if n.get("type") == "list" or n.get("title"):
-            for part in wrap(g, sin.note_title(n), hf, inner)[:2]:
-                g.text((x0 + 18, y), part, font=hf, fill=BLACK)
-                y += lh + 2
-            y += 4
+        y = top + 16
+        for part in heads:
+            g.text((x0 + 18, y), part, font=hf, fill=BLACK)
+            y += lh + 2
+        y += 4 if heads else 0
         is_list = n.get("type") == "list"
-        ind = 36 if is_list else 0  # 할 일 칸 자리 (글꼴에 ☐☑가 없어서 직접 그린다)
-        out = []  # (글, 끝냄, 첫 줄인지)
-        for text, done in lines:
-            for j, part in enumerate(wrap(g, text, bf, inner - ind) or [""]):
-                out.append((part, done, j == 0))
-        room = int((bot - 44 - y) // lh)
-        for j, (part, done, head) in enumerate(out[:room]):
-            if j == room - 1 and len(out) > room:
-                part, head = "…", False
-            x = x0 + 18 + ind
-            if is_list and head:
+        for part, done, head in body:
+            x = x0 + 18 + (36 if is_list else 0)
+            if is_list and head and part != "…":
                 bx, by = x0 + 18, y + 8
                 g.rectangle([bx, by, bx + 24, by + 24], outline=GRAY if done else BLACK, width=3)
                 if done:
@@ -785,6 +851,8 @@ def render_board(notes, title, page, pages, font_path):
             y += lh
         if n.get("byName"):
             g.text((x0 + 18, bot - 14), n["byName"], font=F(20), fill=DARK, anchor="ls")
+        g.text((x1 - 18, bot - 14), note_when(n, now), font=F(20), fill=DARK, anchor="rs")
+        bot = top - NOTE_GAP
     footer(g, F)
     return img
 
@@ -1238,7 +1306,8 @@ class Crema(Base):
 
     # ---------- 언제쉬어 달력·포스트잇 ----------
     def calendar_job(self, out, font_path, now):
-        """이번 달 ±2개월: 달력 crema_cal{_m2,_m1,,_p1,_p2}.png, 포스트잇 crema_memo{같은 꼬리}[_2,_3..].png (4개씩).
+        """이번 달 ±2개월: 달력 crema_cal{_m2,_m1,,_p1,_p2}.png, 포스트잇 crema_memo{같은 꼬리}[_2,_3..].png
+        (1장은 최근 것부터 아래에서 위로 들어가는 만큼, 2장부터 예전 것).
         앱은 꼬리 없는 이번 달을 먼저 받고, 다른 달·다음 장은 넘길 때 받는다(없으면 1장으로)."""
         if not getattr(self, "_fs", None):
             self._fs = sin.Firestore(self.args["sin_key"])
@@ -1250,11 +1319,11 @@ class Crema(Base):
             md_ = sin.month_data(y, m, sch, memos, board, hol)
             save(render_calendar(md_, font_path, now), out.replace(".png", f"_cal{tag}.png"))
             write_json(out.replace(".png", f"_cal{tag}.json"), cal_json(md_))
-            notes = sin.board_month(board, y, m)
-            pages = max(1, math.ceil(len(notes) / 4))
+            chunks = board_pages(sin.board_month(board, y, m), font_path)
+            pages = len(chunks)
             name = lambda p: out.replace(".png", f"_memo{tag}" + ("" if p == 1 else f"_{p}") + ".png")
-            for p in range(1, pages + 1):
-                save(render_board(notes[(p - 1) * 4:p * 4], f"포스트잇 · {m}월", p, pages, font_path), name(p))
+            for p, chunk in enumerate(chunks, 1):
+                save(render_board(chunk, f"포스트잇 · {m}월", p, pages, font_path, now), name(p))
             p = pages + 1
             while os.path.exists(name(p)):  # 포스트잇이 줄면 남은 옛 장을 지운다
                 os.remove(name(p))
