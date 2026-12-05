@@ -467,6 +467,44 @@ public class MainActivity extends Activity {
         showStatus();
     }
 
+    // ---------- 진단: 키·포커스 기록 (GET /keys 로 읽는다, 최근 40개) ----------
+    final java.util.ArrayDeque<String> keyLog = new java.util.ArrayDeque<String>();
+
+    void logKey(String s) {
+        String line = new SimpleDateFormat("HH:mm:ss.SSS", Locale.KOREA).format(new Date()) + " " + s;
+        synchronized (keyLog) {
+            keyLog.addLast(line);
+            while (keyLog.size() > 40) keyLog.removeFirst();
+        }
+    }
+
+    String keyLogText() {
+        StringBuilder b = new StringBuilder();
+        synchronized (keyLog) { for (String s : keyLog) b.append(s).append('\n'); }
+        return b.length() == 0 ? "(기록 없음)\n" : b.toString();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        logKey((e.getAction() == KeyEvent.ACTION_DOWN ? "DOWN " : e.getAction() == KeyEvent.ACTION_UP ? "UP   " : "MULTI ")
+                + e.getKeyCode() + " " + KeyEvent.keyCodeToString(e.getKeyCode())
+                + " rep=" + e.getRepeatCount() + " held=" + (e.getEventTime() - e.getDownTime()) + "ms"
+                + " flags=0x" + Integer.toHexString(e.getFlags()) + " scan=" + e.getScanCode() + " page=" + page);
+        return super.dispatchKeyEvent(e);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean has) {
+        logKey("FOCUS " + has);
+        super.onWindowFocusChanged(has);
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        logKey("LEAVE");
+        super.onUserLeaveHint();
+    }
+
     static boolean isLeftKey(int k) {
         return k == KeyEvent.KEYCODE_PAGE_UP || k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_UP;
     }
@@ -591,6 +629,11 @@ public class MainActivity extends Activity {
                             String line = new java.io.BufferedReader(new java.io.InputStreamReader(c.getInputStream())).readLine();
                             String[] parts = line == null ? new String[0] : line.split(" ");
                             final String path = parts.length > 1 ? parts[1].split("\\?")[0] : "";
+                            if (path.equals("/keys")) { // 진단: 앱이 받은 키·포커스 기록 (버튼 길게 누르기 조사, 2026-12-05)
+                                c.getOutputStream().write(("HTTP/1.0 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+                                        + keyLogText()).getBytes("UTF-8"));
+                                continue;
+                            }
                             final boolean ok = command(path, true);
                             c.getOutputStream().write(((ok ? "HTTP/1.0 200 OK" : "HTTP/1.0 404 Not Found")
                                     + "\r\nContent-Type: text/plain\r\n\r\n" + (ok ? "ok" : "unknown") + "\n").getBytes("UTF-8"));
