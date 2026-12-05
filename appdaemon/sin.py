@@ -142,7 +142,8 @@ def month_data(y, m, sch, memos, board, hol):
         k = shift(sch, d, hol) if sch else ""
         days[d] = {"shift": "" if k == NONE_K else k, "rest": bool(sch) and is_rest(sch, k),
                    "hol": hol.get(d.isoformat(), ""), "events": []}
-    for mo in sorted(memos, key=lambda x: (x.get("date", ""), x.get("time") or "")):
+    # 쓴 순서대로(맨 끝이 가장 최근): 달력 칸은 아래부터 쌓아서 새 메모가 맨 아래에 온다
+    for mo in sorted(memos, key=lambda x: (ts_ms(x.get("createdAt") or x.get("updatedAt")), x.get("time") or "")):
         try:
             d = date.fromisoformat(mo.get("date", ""))
         except ValueError:
@@ -180,24 +181,6 @@ def ts_ms(v):
         return int(datetime.strptime(str(v)[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp() * 1000)
     except ValueError:
         return 0
-
-
-def memo_feed(memos, names=None):
-    """달력 아래 메모 칸용: 가족 메모를 쓴 때(createdAt) 최근 것 먼저 [{'date', 'time', 'text'(첫 줄), 'who', 't'(ms)}].
-    끝낸 할 일·빈 글은 뺀다(달력 칸과 같다). who는 지금 가족 이름(members), 없으면 쓸 때 이름(byName)."""
-    out = []
-    for mo in memos:
-        text = (mo.get("text") or "").strip()
-        if not text or (mo.get("todo") and mo.get("done")):
-            continue
-        try:
-            d = date.fromisoformat(mo.get("date") or "")
-        except ValueError:
-            continue
-        out.append({"date": d, "time": mo.get("time") or "", "text": text.splitlines()[0],
-                    "who": (names or {}).get(mo.get("by")) or mo.get("byName") or "",
-                    "t": ts_ms(mo.get("createdAt") or mo.get("updatedAt"))})
-    return sorted(out, key=lambda x: (x["t"], x["date"]), reverse=True)
 
 
 def board_month(board, y, m):
@@ -242,9 +225,7 @@ if __name__ == "__main__":  # 시험: python3 sin.py
     assert hol_name("기독탄신일") == "성탄절" and hol_name("대체공휴일(기독탄신일)") == "대체공휴일(성탄절)"
     assert hol_name("설날") == "설날"
     assert ts_ms("2026-12-04T02:25:15.270Z") == 1796351115000 and ts_ms(None) == 0
-    feed = memo_feed([{"date": "2026-12-11", "text": "김장\n자세히", "by": "u1", "byName": "옛이름", "createdAt": "2026-12-04T01:00:00Z"},
-                      {"date": "2026-12-28", "text": "치과", "time": "15:00", "by": "u2", "createdAt": "2026-12-04T02:00:00Z"},
-                      {"date": "2026-12-01", "text": "끝낸 일", "todo": True, "done": True, "createdAt": "2026-12-04T03:00:00Z"},
-                      {"date": "", "text": "날짜 없음"}], {"u1": "남편"})
-    assert [(x["text"], x["who"], x["time"]) for x in feed] == [("치과", "", "15:00"), ("김장", "남편", "")]
+    two = [{"date": "2026-12-11", "text": "나중에 씀", "time": "09:00", "createdAt": "2026-12-04T02:00:00Z"},
+           {"date": "2026-12-11", "text": "먼저 씀", "createdAt": "2026-12-04T01:00:00Z"}]
+    assert month_data(2026, 12, sch, two, [], hol)["days"][date(2026, 12, 11)]["events"] == ["먼저 씀", "09:00 나중에 씀"]
     print("ok")
