@@ -63,13 +63,19 @@ def page_data(html):
         return None
 
 
+VIDEO_KEY = '"76647426"'  # 영상 항목에만 붙는 정보 키(영상 길이·재생 주소). 2026-12-05 두 앨범에서 확인
+
+
 def entries(rows):
-    """사진 항목들 → [[주소, 가로인가], …]. 항목: [미디어ID, [주소, 너비, 높이, …], …]"""
+    """사진 항목들 → [[주소, 가로인가], …]. 항목: [미디어ID, [주소, 너비, 높이, …], …]
+    영상은 뺀다(첫 장면에 재생 버튼이 그려져 나온다)."""
     out = []
     for it in rows or []:
         try:
             u, w, h = it[1][0], int(it[1][1]), int(it[1][2])
         except (IndexError, TypeError, ValueError):
+            continue
+        if VIDEO_KEY in json.dumps(it):
             continue
         if isinstance(u, str) and PHOTO.match(u):
             out.append([u, w > h])
