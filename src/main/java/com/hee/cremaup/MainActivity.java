@@ -632,8 +632,7 @@ public class MainActivity extends Activity {
                 }
                 return true; // 짧게: 뗄 때(onKeyUp) 이전 페이지, 길게: leftLong
             case KeyEvent.KEYCODE_PAGE_DOWN: case KeyEvent.KEYCODE_DPAD_RIGHT: case KeyEvent.KEYCODE_DPAD_DOWN:
-                if (page == PHOTO_PAGE) nextPhoto(1); else step(1); // 사진에선 다음 사진 (나가기는 왼쪽 버튼·밀기)
-                return true;
+                step(1); return true; // 사진 페이지에서도 버튼은 페이지 넘기기 (사진은 화면 탭으로, 2026-12-05 사용자 요청)
             default:
                 // 모르는 키는 오른쪽 아래에 코드를 띄워 확인 (다음 상태 갱신 때 지워진다)
                 right.setText("키 코드 " + keyCode + " (" + KeyEvent.keyCodeToString(keyCode) + ")");
