@@ -107,8 +107,13 @@ public class MainActivity extends Activity {
     static final long CAL_HOME_MS = 3 * 60 * 1000L; // 달력은 오래 보니 3분 뒤에 메인으로 (2026-12-05 사용자 요청)
     static final int PHOTO_PAGE = 6; // PAGE_SUFFIX의 "_photo"
     // 사진: 서버가 30분마다 다음 사진 PHOTO_COUNT장(crema_photo.png, _photo_2 …)을 그려 둔다. 탭·오른쪽 버튼으로 다음 장.
-    static final int PHOTO_COUNT = 5;
+    // 사진 페이지에 있으면 PHOTO_STEP_MS마다 저절로 다음 장 (6장 × 5분 = 서버가 새로 그리는 30분, 2026-12-05 사용자 요청)
+    static final int PHOTO_COUNT = 6;
+    static final long PHOTO_STEP_MS = 5 * 60 * 1000L;
     int photoIdx = 1;
+    final Runnable photoStep = new Runnable() {
+        public void run() { if (page == PHOTO_PAGE) nextPhoto(1); }
+    };
     final Bitmap[] pics = new Bitmap[PAGE_SUFFIX.length];
     int page = 0;
     float touchX, touchY;
@@ -545,6 +550,8 @@ public class MainActivity extends Activity {
         if (photo && pics[p] != shownPhoto) deghost();
         shownPhoto = photo ? pics[p] : null;
         handler.removeCallbacks(backHome);
+        handler.removeCallbacks(photoStep); // 사진이 바뀔 때마다(저절로든 탭이든) 5분을 다시 잰다
+        if (photo) handler.postDelayed(photoStep, PHOTO_STEP_MS);
         // 사진 페이지는 액자로 두는 곳이라 메인으로 돌아가지 않는다
         if (p != 0 && p != PHOTO_PAGE) handler.postDelayed(backHome, p == CAL_PAGE ? CAL_HOME_MS : BACK_HOME_MS);
         showStatus();
