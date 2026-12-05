@@ -467,11 +467,38 @@ public class MainActivity extends Activity {
         showStatus();
     }
 
+    static boolean isLeftKey(int k) {
+        return k == KeyEvent.KEYCODE_PAGE_UP || k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_UP;
+    }
+
+    // 왼쪽 버튼: 짧게 = 이전 페이지, 길게(LONG_KEY_MS) = 메인 (2026-12-05 사용자 요청).
+    // 뗄 때 판단한다. 기기가 키 반복을 보내면 onKeyLongPress로 누르고 있는 동안 바로 간다.
+    static final long LONG_KEY_MS = 600;
+    boolean leftLongDone;
+
+    @Override
+    public boolean onKeyLongPress(int keyCode, KeyEvent event) {
+        if (isLeftKey(keyCode)) { leftLongDone = true; backHome.run(); return true; }
+        return super.onKeyLongPress(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (isLeftKey(keyCode)) {
+            if (leftLongDone) leftLongDone = false;
+            else if (event.getEventTime() - event.getDownTime() >= LONG_KEY_MS) backHome.run();
+            else step(-1);
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_PAGE_UP: case KeyEvent.KEYCODE_DPAD_LEFT: case KeyEvent.KEYCODE_DPAD_UP:
-                step(-1); return true;
+                if (event.getRepeatCount() == 0) { leftLongDone = false; event.startTracking(); }
+                return true; // 페이지 넘김은 뗄 때(onKeyUp)
             case KeyEvent.KEYCODE_PAGE_DOWN: case KeyEvent.KEYCODE_DPAD_RIGHT: case KeyEvent.KEYCODE_DPAD_DOWN:
                 step(1); return true;
             default:
