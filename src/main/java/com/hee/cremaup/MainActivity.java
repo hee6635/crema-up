@@ -697,6 +697,7 @@ public class MainActivity extends Activity {
                 if (i == 0) error = e.getClass().getSimpleName() + ": " + e.getMessage(); // 상태는 메인 그림 기준
             }
         }
+        prefetch(url);
         final String err = error;
         final int code = downloadApk(); // 30분마다 새 버전이 있는지 확인 (APK가 작아서 통째로 받아 비교)
         runOnUiThread(new Runnable() {
@@ -714,6 +715,77 @@ public class MainActivity extends Activity {
                 handler.post(wifiOff);
             }
         });
+    }
+
+    // 미리 받기 (2026-12-08 사용자 요청): 30분마다 와이파이를 켤 때 사진 6장, 달력 ±2개월(그림+날짜 json),
+    // 포스트잇 ±2개월 모든 장을 앱 캐시 폴더에 받아 둔다. 넘기기·날짜 창은 이걸 읽어서 와이파이를 켜지 않는다.
+    static final int MAX_MEMO_PAGES = 12;
+
+    void prefetch(String url) {
+        String photo = url.replace(".png", PAGE_SUFFIX[PHOTO_PAGE]);
+        for (int i = 1; i <= PHOTO_COUNT; i++) saveCache(photo + (i == 1 ? "" : "_" + i) + ".png");
+        for (int off = -MAX_MONTH; off <= MAX_MONTH; off++) {
+            saveCache(pageUrl(url, CAL_PAGE, off, 1));
+            saveCache(pageUrl(url, CAL_PAGE, off, 1).replace(".png", ".json"));
+            for (int pg = 1; pg <= MAX_MEMO_PAGES; pg++) {
+                int r = saveCache(pageUrl(url, MEMO_PAGE, off, pg));
+                if (r < 0) break; // 네트워크 오류: 받아 둔 것을 그대로 둔다
+                if (r == 0) { // 마지막 장 다음: 예전에 받아 둔 뒷장은 지운다
+                    for (int k = pg + 1; k <= MAX_MEMO_PAGES; k++) cacheFile(pageUrl(url, MEMO_PAGE, off, k)).delete();
+                    break;
+                }
+            }
+        }
+    }
+
+    File cacheFile(String url) { return new File(getCacheDir(), url.substring(url.lastIndexOf('/') + 1)); }
+
+    /** 1: 받아서 저장, 0: 서버에 없음(사본도 지움), -1: 오류(사본은 둔다) */
+    int saveCache(String url) {
+        File f = cacheFile(url), tmp = new File(f.getPath() + ".part");
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url + "?t=" + System.currentTimeMillis()).openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(30000);
+            c.setUseCaches(false);
+            int code = c.getResponseCode();
+            if (code == 404) { f.delete(); return 0; }
+            if (code != 200) return -1;
+            InputStream in = c.getInputStream();
+            OutputStream out = new FileOutputStream(tmp);
+            try {
+                byte[] buf = new byte[16384];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            } finally { in.close(); out.close(); }
+            return tmp.renameTo(f) ? 1 : -1;
+        } catch (Exception e) {
+            return -1;
+        } finally {
+            if (c != null) c.disconnect();
+            tmp.delete();
+        }
+    }
+
+    /** 작업 스레드에서: 받아 둔 그림, 없으면 와이파이를 켜서 받는다. 못 받으면 null. */
+    Bitmap cachedBitmap(String url) {
+        File f = cacheFile(url);
+        Bitmap b = f.exists() ? BitmapFactory.decodeFile(f.getPath()) : null;
+        if (b != null) return b;
+        waitWifi(0);
+        try { return fetchBitmap(url); } catch (Exception e) { return null; }
+    }
+
+    String cachedText(String url) throws IOException {
+        File f = cacheFile(url);
+        if (!f.exists()) { waitWifi(0); return fetchText(url); }
+        InputStream in = new java.io.FileInputStream(f);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        try {
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+        } finally { in.close(); }
+        return out.toString("UTF-8");
     }
 
     /** 달력·포스트잇은 보고 있는 달과 장의 그림 주소. 이번 달은 꼬리 없음, 다른 달은 _m1·_p2, 포스트잇 2장째부터 _2. */
@@ -734,11 +806,10 @@ public class MainActivity extends Activity {
             public void run() {
                 Bitmap b = null;
                 int got = want;
-                waitWifi(0);
-                try { b = fetchBitmap(base + (want == 1 ? "" : "_" + want) + ".png"); } catch (Exception ignored) { }
+                b = cachedBitmap(base + (want == 1 ? "" : "_" + want) + ".png");
                 if (b == null && want != 1) {
                     got = 1;
-                    try { b = fetchBitmap(base + ".png"); } catch (Exception ignored) { }
+                    b = cachedBitmap(base + ".png");
                 }
                 final Bitmap bmp = b;
                 final int idx = got;
@@ -761,11 +832,12 @@ public class MainActivity extends Activity {
             public void run() {
                 Bitmap b = null;
                 int got = pg;
-                waitWifi(0);
-                try { b = fetchBitmap(pageUrl(url, p, off, pg)); } catch (Exception e) { /* 아래에서 1장으로 */ }
+                // 1장은 받아 뒀는데 이 장이 없으면 마지막 장 다음이다: 와이파이 켜지 않고 1장으로
+                boolean past = pg > 1 && cacheFile(pageUrl(url, p, off, 1)).exists() && !cacheFile(pageUrl(url, p, off, pg)).exists();
+                b = past ? null : cachedBitmap(pageUrl(url, p, off, pg)); // 없으면 아래에서 1장으로
                 if (b == null && pg > 1) {
                     got = 1;
-                    try { b = fetchBitmap(pageUrl(url, p, off, 1)); } catch (Exception ignored) { }
+                    b = cachedBitmap(pageUrl(url, p, off, 1));
                 }
                 final Bitmap bmp = b;
                 final int page1 = got;
@@ -788,9 +860,8 @@ public class MainActivity extends Activity {
         new Thread(new Runnable() {
             public void run() {
                 String title = null, body = null;
-                waitWifi(0);
                 try {
-                    org.json.JSONObject j = new org.json.JSONObject(fetchText(url));
+                    org.json.JSONObject j = new org.json.JSONObject(cachedText(url));
                     int col = (int) Math.floor((ix - j.getDouble("x")) / j.getDouble("cw"));
                     int row = (int) Math.floor((iy - j.getDouble("gy")) / j.getDouble("rh"));
                     int day = row * 7 + col - j.getInt("lead") + 1;
