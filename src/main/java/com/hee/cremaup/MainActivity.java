@@ -60,6 +60,22 @@ public class MainActivity extends Activity {
     static final int QUIET_FROM = 22, QUIET_TO = 7;
     static final long TEMP_WIFI_MS = 10 * 60 * 1000L;
     volatile long wifiUntil; // 이 시각까지는 와이파이를 끄지 않는다
+    long lastFetch; // 마지막으로 잘 받은 시각
+    // 밤에는 기기를 재운다 (2026-12-08 사용자 요청): 22시에 홈 화면을 크레마 절전 화면 그림(내부 저장소 sleep 폴더)으로
+    // 저장하고 '화면 켜 두기'를 푼다 → 크레마 스크린세이버 시간(설정 5분) 뒤 잠들며 그 그림을 띄운다. 7시에 알람으로 깨운다.
+    // 밤에 전원 버튼으로 깨우면 시계가 다시 돌고, 스크린세이버 시간이 지나면 또 잔다.
+    // Handler 시간은 잠든 동안 멈추므로 22시 예약은 깨어날 때(onResume)마다 다시 건다.
+    static final String MORNING = "com.hee.cremaup.MORNING";
+    final Runnable goodnight = new Runnable() {
+        public void run() {
+            if (!quiet()) return;
+            backHome.run();
+            clock.setText("쉬는 중");
+            handler.postDelayed(new Runnable() {
+                public void run() { saveSleepImage(); nightMode(); }
+            }, 3000); // 전자잉크에 그려진 뒤 저장
+        }
+    };
     final Runnable wifiOff = new Runnable() {
         public void run() {
             long left = wifiUntil - System.currentTimeMillis();
@@ -179,6 +195,41 @@ public class MainActivity extends Activity {
             handler.postDelayed(this, 60000 - System.currentTimeMillis() % 60000);
         }
     };
+
+    boolean quiet() {
+        int h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+        return h >= QUIET_FROM || h < QUIET_TO;
+    }
+
+    /** 밤: 화면 켜 두기를 풀고 7시 알람을 건다 (BootReceiver가 받아 화면을 켜고 이 화면을 띄운다). */
+    void nightMode() {
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        java.util.Calendar at = java.util.Calendar.getInstance();
+        if (at.get(java.util.Calendar.HOUR_OF_DAY) >= QUIET_TO) at.add(java.util.Calendar.DATE, 1);
+        at.set(java.util.Calendar.HOUR_OF_DAY, QUIET_TO);
+        at.set(java.util.Calendar.MINUTE, 0);
+        at.set(java.util.Calendar.SECOND, 0);
+        android.app.PendingIntent pi = android.app.PendingIntent.getBroadcast(this, 0,
+                new Intent(this, BootReceiver.class).setAction(MORNING), android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+        ((android.app.AlarmManager) getSystemService(ALARM_SERVICE)).setExact(android.app.AlarmManager.RTC_WAKEUP, at.getTimeInMillis(), pi);
+    }
+
+    /** 지금 화면을 크레마 절전 화면 그림으로 (내부 저장소/sleep, 758×1024 PNG). */
+    void saveSleepImage() {
+        View v = getWindow().getDecorView();
+        if (v.getWidth() == 0) return;
+        Bitmap b = Bitmap.createBitmap(v.getWidth(), v.getHeight(), Bitmap.Config.ARGB_8888);
+        v.draw(new android.graphics.Canvas(b));
+        Bitmap s = Bitmap.createScaledBitmap(b, 758, 1024, true);
+        File dir = new File(Environment.getExternalStorageDirectory(), "sleep");
+        dir.mkdirs();
+        try {
+            OutputStream out = new FileOutputStream(new File(dir, "crema-dashboard.png"));
+            try { s.compress(Bitmap.CompressFormat.PNG, 100, out); } finally { out.close(); }
+        } catch (IOException e) {
+            logKey("절전 그림 저장 실패: " + e.getMessage());
+        }
+    }
 
     final Runnable fetch = new Runnable() {
         public void run() {
@@ -353,6 +404,17 @@ public class MainActivity extends Activity {
         super.onResume();
         visible = true;
         registerReceiver(refreshReceiver, new IntentFilter("refresh_screen"));
+        handler.removeCallbacks(tick); // 잠들었다 깨면 밀린 시계부터
+        handler.post(tick);
+        if (quiet()) { nightMode(); return; }
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        java.util.Calendar at = java.util.Calendar.getInstance();
+        at.set(java.util.Calendar.HOUR_OF_DAY, QUIET_FROM);
+        at.set(java.util.Calendar.MINUTE, 0);
+        at.set(java.util.Calendar.SECOND, 5); // 22:00 시계 갱신 뒤에
+        handler.removeCallbacks(goodnight);
+        handler.postDelayed(goodnight, at.getTimeInMillis() - System.currentTimeMillis());
+        if (System.currentTimeMillis() - lastFetch > OK_INTERVAL_MS) { handler.removeCallbacks(fetch); handler.post(fetch); }
     }
 
     @Override
@@ -708,6 +770,7 @@ public class MainActivity extends Activity {
                 for (int i = 0; i < got.length; i++) if (got[i] != null) pics[i] = got[i]; // 실패하면 이전 그림 유지
                 if (got[PHOTO_PAGE] != null) photoIdx = 1; // 사진은 새로 그린 첫 장부터
                 fetchFailed = err != null;
+                if (err == null) lastFetch = System.currentTimeMillis();
                 fetchMsg = err == null ? now : "실패 " + now + " · " + err;
                 showPage(available(page) ? page : 0);
                 handler.removeCallbacks(fetch);
