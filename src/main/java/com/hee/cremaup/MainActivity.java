@@ -54,7 +54,21 @@ import java.util.Locale;
 public class MainActivity extends Activity {
     static final String DEFAULT_URL = "http://192.168.50.243/local/crema.png";
     static final long OK_INTERVAL_MS = 30 * 60 * 1000L;
-    static final long RETRY_MS = 60 * 1000L; // 부팅 직후 Wi-Fi가 아직 안 붙었을 때 대비
+    static final long RETRY_MS = 5 * 60 * 1000L; // 실패하면 5분 뒤 (와이파이를 1분마다 켜고 끄지 않게)
+    // 배터리 아끼기 (2026-12-08 사용자 요청): 와이파이는 평소 꺼 두고, 받을 때만 켰다가 끈다.
+    // 밤 QUIET_FROM시~QUIET_TO시는 받지 않는다. 5초 눌러 메뉴를 열면 TEMP_WIFI_MS 동안 켜 둔다(수신 서버·지그비 버튼도 그때만).
+    static final int QUIET_FROM = 22, QUIET_TO = 7;
+    static final long TEMP_WIFI_MS = 10 * 60 * 1000L;
+    volatile long wifiUntil; // 이 시각까지는 와이파이를 끄지 않는다
+    final Runnable wifiOff = new Runnable() {
+        public void run() {
+            long left = wifiUntil - System.currentTimeMillis();
+            if (left > 0 || loading) { handler.removeCallbacks(this); handler.postDelayed(this, Math.max(left, 0) + 5000); return; }
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (wm != null) wm.setWifiEnabled(false);
+            showStatus();
+        }
+    };
 
     // 그림 좌표 (crema.py의 W, H, FOOT, CLOCK_W와 같아야 한다)
     static final int IMG_W = 758, IMG_H = 1024, FOOT = IMG_H - 62, CLOCK_W = 372;
@@ -124,7 +138,13 @@ public class MainActivity extends Activity {
     static final long MENU_HOLD_MS = 5000;
     boolean menuShown;
     final Runnable menuHold = new Runnable() {
-        public void run() { menuShown = true; showMenu(); }
+        public void run() {
+            menuShown = true;
+            wifiUntil = System.currentTimeMillis() + TEMP_WIFI_MS; // 와이파이 잠깐 켜기 + 바로 새로 받기
+            handler.removeCallbacks(fetch);
+            handler.post(fetch);
+            showMenu();
+        }
     };
     static final long LIGHT_MS = 60 * 1000L;
     // 크레마 프런트라이트는 창 밝기(screenBrightness)를 따라오지 않는다. sysfs 백라이트(권한 666, 0~160)에 직접 쓴다.
@@ -155,7 +175,7 @@ public class MainActivity extends Activity {
             int pct = b == null ? -1 : b.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / Math.max(1, b.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
             boolean chg = b != null && b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
             int w = wifiLevel();
-            if (pct != battery || chg != charging || w != wifi) { battery = pct; charging = chg; wifi = w; showStatus(); }
+            if (pct != battery || chg != charging || w != wifi || wifiUntil > now.getTime()) { battery = pct; charging = chg; wifi = w; showStatus(); }
             handler.postDelayed(this, 60000 - System.currentTimeMillis() % 60000);
         }
     };
@@ -163,10 +183,23 @@ public class MainActivity extends Activity {
     final Runnable fetch = new Runnable() {
         public void run() {
             if (loading) return;
+            java.util.Calendar c = java.util.Calendar.getInstance();
+            int h = c.get(java.util.Calendar.HOUR_OF_DAY);
+            if ((h >= QUIET_FROM || h < QUIET_TO) && wifiUntil < c.getTimeInMillis()) { // 밤: 아침 7시에 받는다
+                java.util.Calendar at = (java.util.Calendar) c.clone();
+                if (h >= QUIET_FROM) at.add(java.util.Calendar.DATE, 1);
+                at.set(java.util.Calendar.HOUR_OF_DAY, QUIET_TO);
+                at.set(java.util.Calendar.MINUTE, 0);
+                at.set(java.util.Calendar.SECOND, 0);
+                handler.removeCallbacks(this);
+                handler.postDelayed(this, at.getTimeInMillis() - c.getTimeInMillis());
+                handler.post(wifiOff);
+                return;
+            }
             loading = true;
             final String url = prefs.getString("url", DEFAULT_URL);
             new Thread(new Runnable() {
-                public void run() { download(url); }
+                public void run() { waitWifi(0); download(url); }
             }).start();
         }
     };
@@ -367,6 +400,19 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    /** 작업 스레드에서: 와이파이를 켜고 붙을 때까지 최대 60초 기다린다. keepMs 동안은 끄지 않고, 그 뒤 wifiOff가 끈다. */
+    boolean waitWifi(long keepMs) {
+        wifiUntil = Math.max(wifiUntil, System.currentTimeMillis() + keepMs);
+        handler.removeCallbacks(wifiOff);
+        handler.postDelayed(wifiOff, 90 * 1000L); // 받는 중이면(loading) wifiOff가 알아서 미룬다
+        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+        if (wm != null && !wm.isWifiEnabled()) wm.setWifiEnabled(true);
+        for (int i = 0; i < 60 && wifiLevel() < 0; i++) {
+            try { Thread.sleep(1000); } catch (InterruptedException e) { return false; }
+        }
+        return wifiLevel() >= 0;
+    }
+
     /** -1: 끊김, 0~4: 신호 세기 (ACCESS_WIFI_STATE 권한만 필요) */
     int wifiLevel() {
         WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
@@ -469,7 +515,8 @@ public class MainActivity extends Activity {
         left.setText(page == 0 ? "" : "◀ " + PAGE_NAME[neighbor(-1)]);
         StringBuilder r = new StringBuilder();
         if (updateCode > currentCode()) r.append("업데이트 있음 (5초 눌러 설치) · ");
-        if (wifi == -1) r.append("와이파이 끊김 · ");
+        long on = wifiUntil - System.currentTimeMillis();
+        if (on > 0) r.append("와이파이 켬 ").append(on / 60000 + 1).append("분 · ");
         if (page != 0) r.append(PAGE_NAME[neighbor(1)]).append(" ▶ · ");
         if (battery >= 0) r.append(charging ? "충전 " : "").append(battery).append('%'); // '유치원 식단 ▶'과 한 줄에 들게 짧게
         if (page == 0 || fetchFailed) r.append(r.length() > 0 ? " · " : "").append(fetchMsg);
@@ -664,6 +711,7 @@ public class MainActivity extends Activity {
                 showPage(available(page) ? page : 0);
                 handler.removeCallbacks(fetch);
                 handler.postDelayed(fetch, err == null ? OK_INTERVAL_MS : RETRY_MS);
+                handler.post(wifiOff);
             }
         });
     }
@@ -686,6 +734,7 @@ public class MainActivity extends Activity {
             public void run() {
                 Bitmap b = null;
                 int got = want;
+                waitWifi(0);
                 try { b = fetchBitmap(base + (want == 1 ? "" : "_" + want) + ".png"); } catch (Exception ignored) { }
                 if (b == null && want != 1) {
                     got = 1;
@@ -712,6 +761,7 @@ public class MainActivity extends Activity {
             public void run() {
                 Bitmap b = null;
                 int got = pg;
+                waitWifi(0);
                 try { b = fetchBitmap(pageUrl(url, p, off, pg)); } catch (Exception e) { /* 아래에서 1장으로 */ }
                 if (b == null && pg > 1) {
                     got = 1;
@@ -738,6 +788,7 @@ public class MainActivity extends Activity {
         new Thread(new Runnable() {
             public void run() {
                 String title = null, body = null;
+                waitWifi(0);
                 try {
                     org.json.JSONObject j = new org.json.JSONObject(fetchText(url));
                     int col = (int) Math.floor((ix - j.getDouble("x")) / j.getDouble("cw"));
