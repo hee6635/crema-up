@@ -18,6 +18,7 @@ import os
 import re
 import threading
 import time
+import urllib.request
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -28,6 +29,8 @@ import neis
 import newsletter
 import photos
 import sin
+
+APK_API = "https://api.github.com/repos/hee6635/crema-up/releases/tags/apk"
 
 try:
     import hassapi as hass
@@ -1305,9 +1308,38 @@ class Crema(Base):
             except Exception as e:  # 언제쉬어 문제로 다른 페이지가 멈추지 않게
                 self.log(f"달력·포스트잇 그리기 실패: {e}", level="WARNING")
         self.photo_job(out.replace(".png", "_photo.png"))
+        try:
+            self.apk_job(out)
+        except Exception as e:  # 못 받으면 www의 예전 APK를 그대로 둔다
+            self.log(f"앱 APK 받기 실패: {e}", level="WARNING")
         again = bottom()
         if again != first:
             save(render(weather, font_path, now, *again), out)
+
+    def apk_job(self, out):
+        """GitHub 릴리스 'apk'(main 빌드마다 바뀜)의 APK를 www/crema-up.apk에 둔다.
+        크레마가 30분마다 확인해 '업데이트 있음'을 띄우고, 5초 메뉴 '앱 업데이트'로 설치한다. 공개 저장소라 키가 필요 없다."""
+        dst = os.path.join(os.path.dirname(out), "crema-up.apk")
+        req = urllib.request.Request(APK_API, headers={"Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            a = next(x for x in json.load(r)["assets"] if x["name"] == "crema-up.apk")
+        mark = f'{a["id"]} {a["updated_at"]}'
+        try:
+            with open(dst + ".id", encoding="utf-8") as f:
+                if f.read() == mark and os.path.exists(dst):
+                    return  # 이미 받은 것
+        except OSError:
+            pass
+        with urllib.request.urlopen(a["browser_download_url"], timeout=120) as r:
+            data = r.read()
+        if data[:2] != b"PK" or len(data) != a["size"]:
+            raise ValueError("APK가 깨졌다")
+        with open(dst + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(dst + ".tmp", dst)
+        with open(dst + ".id", "w", encoding="utf-8") as f:
+            f.write(mark)
+        self.log(f"새 앱 APK를 받았다 ({a['updated_at']})")
 
     # ---------- 언제쉬어 달력·포스트잇 ----------
     def calendar_job(self, out, font_path, now):
